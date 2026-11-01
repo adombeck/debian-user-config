@@ -184,6 +184,25 @@ if command -v gh >/dev/null 2>&1; then
     fi
 fi
 
+# Expose only the Wayland socket so /copy can reach the host clipboard via
+# wl-copy (otherwise it falls back to writing /tmp/claude-*/response.md, which
+# is invisible on the host). The absolute WAYLAND_DISPLAY path avoids needing
+# the host's XDG_RUNTIME_DIR.
+WAYLAND_ARGS=()
+if [[ -n "${WAYLAND_DISPLAY:-}" ]]; then
+    if [[ "$WAYLAND_DISPLAY" == /* ]]; then
+        WAYLAND_SOCKET="$WAYLAND_DISPLAY"
+    else
+        WAYLAND_SOCKET="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/$WAYLAND_DISPLAY"
+    fi
+    if [[ -S "$WAYLAND_SOCKET" ]]; then
+        WAYLAND_ARGS=(
+            --bind "$WAYLAND_SOCKET" /tmp/claude-runtime/wayland
+            --setenv WAYLAND_DISPLAY /tmp/claude-runtime/wayland
+        )
+    fi
+fi
+
 # Interactive shells need the caller's terminal session for job control.
 SESSION_ARGS=(--new-session)
 SANDBOX_CMD=("$CLAUDE_BIN" "$@")
@@ -228,6 +247,7 @@ exec bwrap \
     --bind "$CLAUDE_CONFIG_DIR" "$CLAUDE_CONFIG_DIR" \
     --bind "$CLAUDE_JSON" "$CLAUDE_JSON" \
     "${SIGNING_ARGS[@]}" \
+    "${WAYLAND_ARGS[@]}" \
     \
     --setenv HOME "$HOME" \
     --setenv CLAUDE_CONFIG_DIR "$CLAUDE_CONFIG_DIR" \
