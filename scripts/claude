@@ -184,22 +184,6 @@ if command -v gh >/dev/null 2>&1; then
     fi
 fi
 
-# glab's OAuth2 token expires after ~2h and glab refreshes it by rewriting its
-# config, which fails in the sandbox (the config dir is mounted read-only). Do
-# a cheap authenticated call on the host first so glab refreshes the token, then
-# hand the fresh token to the sandbox via the environment (not --setenv, to keep
-# it out of the process list). GITLAB_ACCESS_TOKEN is sent as an OAuth bearer.
-if command -v glab >/dev/null 2>&1; then
-    glab api user >/dev/null 2>&1 || true
-    if GITLAB_ACCESS_TOKEN="$(glab config get token --host gitlab.com 2>/dev/null)" &&
-        [[ -n "$GITLAB_ACCESS_TOKEN" ]]; then
-        export GITLAB_ACCESS_TOKEN
-    else
-        unset GITLAB_ACCESS_TOKEN
-        echo "claude: glab not authenticated on host; glab will be unauthenticated in the sandbox" >&2
-    fi
-fi
-
 # Expose only the Wayland socket so /copy can reach the host clipboard via
 # wl-copy (otherwise it falls back to writing /tmp/claude-*/response.md, which
 # is invisible on the host). The absolute WAYLAND_DISPLAY path avoids needing
@@ -244,7 +228,7 @@ exec bwrap \
     --ro-bind-try "${HOME}/.ssh/config" "${HOME}/.ssh/config" \
     --ro-bind-try "${HOME}/.ssh/known_hosts" "${HOME}/.ssh/known_hosts" \
     --ro-bind-try "${HOME}/.config/gh" "${HOME}/.config/gh" \
-    --ro-bind-try "${HOME}/.config/glab-cli" "${HOME}/.config/glab-cli" \
+    --bind-try "${HOME}/.config/glab-cli" "${HOME}/.config/glab-cli" \
     --ro-bind-try /etc/alternatives /etc/alternatives \
     --ro-bind /etc/resolv.conf /etc/resolv.conf \
     --ro-bind /etc/ssl /etc/ssl \
