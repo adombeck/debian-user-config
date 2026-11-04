@@ -2126,6 +2126,7 @@ if "${BWRAP_COMMAND[@]}" \
     "${AUTHD_TEST_RUST_BIND_ARGS[@]}" \
     "${AUTHD_TEST_CARGO_CACHE_BIND_ARGS[@]}" \
     --bind "$COPILOT_HOME" "$COPILOT_HOME" \
+    --ro-bind-try "$HOME/.jira_credentials" "$HOME/.jira_credentials" \
     "${SHARED_CACHE_OVERLAY_ARGS[@]}" \
     "${AUTHD_TEST_PRIVATE_FIXTURE_BIND_ARGS[@]}" \
     "${E2E_SUDO_CLIENT_BIND_ARGS[@]}" \
