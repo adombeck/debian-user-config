@@ -8,13 +8,21 @@ import { execFile, spawn } from "node:child_process";
 import { promisify } from "node:util";
 
 const execFileAsync = promisify(execFile);
+const GUAKE_DBUS_IFACE = "org.guake3.RemoteControl";
+const guakeDbusArgs = [
+    "call", "--session",
+    "--dest", GUAKE_DBUS_IFACE,
+    "--object-path", "/org/guake3/RemoteControl",
+    "--timeout", "2",
+];
 
 /** Return the currently selected guake tab index, or null if unavailable. */
 async function getGuakeTabIndex() {
     try {
-        const { stdout } = await execFileAsync("guake", ["-g"]);
-        const index = stdout.trim();
-        return index !== "" ? index : null;
+        const { stdout } = await execFileAsync("gdbus", [
+            ...guakeDbusArgs, "--method", `${GUAKE_DBUS_IFACE}.get_selected_tab`,
+        ]);
+        return stdout.trim().match(/^\((\d+),\)$/)?.[1] ?? null;
     } catch {
         return null;
     }
@@ -33,7 +41,10 @@ function sendNotification(title, tabIndex) {
 
     notifyArgs.push("Copilot CLI", title);
 
-    const switchCmd = tabIndex !== null ? `guake --show; guake -s ${tabIndex}` : "";
+    const guakeCall = ["gdbus", ...guakeDbusArgs].join(" ");
+    const switchCmd = tabIndex !== null
+        ? `${guakeCall} --method ${GUAKE_DBUS_IFACE}.show_from_remote; ${guakeCall} --method ${GUAKE_DBUS_IFACE}.select_tab ${tabIndex}`
+        : "";
 
     // prettier-ignore
     const shellScript = tabIndex !== null
