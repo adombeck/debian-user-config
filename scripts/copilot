@@ -156,6 +156,7 @@ HOST_CACHE_DIR="$(realpath "$HOST_CACHE_DIR")"
 # Use host package-manager caches as read-only lower layers. Sandbox writes go
 # to persistent upper layers under COPILOT_HOME instead of touching the host
 # cache directories.
+# One keeper mounts these overlays; all sessions bind the same mounts.
 validate_shared_cache_dir() {
     local cache_dir="$1"
     if [[ -L "$cache_dir" ]]; then
@@ -262,6 +263,8 @@ if [[ "$E2E_TESTS_ENABLED" == true ]]; then
         /usr/sbin/libvirtd \
         /usr/bin/systemd-run \
         /usr/bin/flock \
+        /usr/bin/nsenter \
+        /usr/bin/unshare \
         /usr/bin/virsh \
         /usr/bin/qemu-system-x86_64 \
         /usr/bin/guestfish \
@@ -390,6 +393,7 @@ SHARED_CACHE_OVERLAY_PARENT_ARGS=(
     --dir "$HOME/.npm"
 )
 SHARED_CACHE_OVERLAY_ARGS=()
+SHARED_CACHE_DESTINATIONS=()
 add_shared_cache_overlay() {
     local name="$1"
     local lower_dir="$2"
@@ -408,6 +412,7 @@ add_shared_cache_overlay() {
         --overlay-src "$lower_dir"
         --overlay "$upper_dir" "$work_dir" "$destination"
     )
+    SHARED_CACHE_DESTINATIONS+=("$destination")
 }
 
 add_shared_cache_overlay "xdg-cache" "$HOST_CACHE_DIR" "$HOST_CACHE_DIR"
@@ -936,6 +941,9 @@ cleanup_e2e_libvirt() {
         rm -f -- "$E2E_SUDO_HELPER_LOG"
     fi
     copilot_syslog_sink_cleanup
+    if declare -F cleanup_shared_caches >/dev/null; then
+        cleanup_shared_caches
+    fi
 }
 
 if [[ "$E2E_TESTS_ENABLED" == true ]]; then
@@ -1982,19 +1990,11 @@ if [[ "$RUN_INTERACTIVE_SHELL" == true ]]; then
     BWRAP_SESSION_ARGS=()
 fi
 
-# Keep the wider UID/GID map limited to authd worktrees with nested userns tests.
+# Authd reuses the keeper's wider map; other sessions create a single-UID userns.
 BWRAP_COMMAND=("$BWRAP_BIN")
 BWRAP_NAMESPACE_ARGS=(--unshare-all --share-net)
 if [[ "$AUTHD_TEST_EXTENDED_USERNS" == true ]]; then
-    BWRAP_COMMAND=(
-        /usr/bin/unshare
-        --user
-        --map-root-user
-        --map-users=auto
-        --map-groups=auto
-        --
-        "$AUTHD_TEST_BWRAP_BIN"
-    )
+    BWRAP_COMMAND=("$AUTHD_TEST_BWRAP_BIN")
     BWRAP_NAMESPACE_ARGS=(
         --unshare-ipc
         --unshare-pid
@@ -2045,11 +2045,17 @@ if [[ "$PRIVATE_LXD_ENABLED" == true ]]; then
     start_private_lxd
 fi
 
+# shellcheck source=cache/manager.sh
+source "$SCRIPT_DIR/cache/manager.sh"
+start_shared_caches
+BWRAP_COMMAND=("${SHARED_CACHE_NAMESPACE_ARGS[@]}" "${BWRAP_COMMAND[@]}")
+
 # Mask the console that --dev would otherwise bind to Copilot's terminal.
 # Nested systemd instances must not write to it or change its input settings.
 if "${BWRAP_COMMAND[@]}" \
     "${BWRAP_NAMESPACE_ARGS[@]}" \
     --die-with-parent \
+    --sync-fd "$SHARED_CACHE_LEASE_FD" \
     "${BWRAP_SESSION_ARGS[@]}" \
     --uid 0 \
     --gid 0 \
@@ -2127,7 +2133,7 @@ if "${BWRAP_COMMAND[@]}" \
     "${AUTHD_TEST_CARGO_CACHE_BIND_ARGS[@]}" \
     --bind "$COPILOT_HOME" "$COPILOT_HOME" \
     --ro-bind-try "$HOME/.jira_credentials" "$HOME/.jira_credentials" \
-    "${SHARED_CACHE_OVERLAY_ARGS[@]}" \
+    "${SHARED_CACHE_BIND_ARGS[@]}" \
     "${AUTHD_TEST_PRIVATE_FIXTURE_BIND_ARGS[@]}" \
     "${E2E_SUDO_CLIENT_BIND_ARGS[@]}" \
     "${E2E_SSH_PUBLIC_KEY_PARENT_ARGS[@]}" \
