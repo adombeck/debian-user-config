@@ -6,8 +6,17 @@
 	# Safer push with force
 	pushf = push --force-with-lease --force-if-includes
 
-	# Push with force and without pre-push hooks
+	# Push with force (with lease) and without pre-push hooks
 	pushff = pushf --no-verify
+
+	# Follow history of a file across copies and renames, ignore whitespace
+	logf = log --follow -w -C -C -C
+
+	ra = rebase --abort
+	rc = rebase --continue
+	cpa = cherry-pick --abort
+    cpc = cherry-pick --continue
+    cf = commit --fixup HEAD
 
 [core]
 	editor = vim
@@ -15,7 +24,7 @@
 
 	# Use https://github.com/dandavison/delta as the default pager
 	# in diff-so-fancy mode.
-	pager = delta --diff-so-fancy
+    pager = delta --diff-so-fancy --paging=always --keep-plus-minus-markers
 
 [help]
 	# Autocorrect typos in git commands
@@ -80,6 +89,7 @@
 [merge]
 	# Use the zdiff3 style for merge conflicts
 	conflictStyle = zdiff3
+    tool = meld
 
 [mergetool]
 	# Do not keep '.orig' files around after a merge conflict for that file,
@@ -117,6 +127,9 @@
 	# of many Git commands that need to navigate the graph of commits (e.g. `git log --graph`).
 	# ref: https://blog.gitbutler.com/git-tips-3-really-large-repositories/#commit-graph
 	writeCommitGraph = true
+
+[checkout]
+    defaultRemote=origin
 
 [stash]
 	# Show the contents of stash entry by default
