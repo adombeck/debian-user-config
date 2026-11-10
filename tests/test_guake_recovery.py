@@ -6,6 +6,7 @@ import json
 import os
 import pty
 import shlex
+import signal
 import subprocess
 import tempfile
 import unittest
@@ -50,6 +51,25 @@ class GuakeRecoveryTests(unittest.TestCase):
         with recovery.locked_state() as entries:
             entries[token]["owner"]["boot"] = "previous-boot"
         return token
+
+    def stashed(self, name="Paused task"):
+        token = self.start()
+        recovery.stash(token, self.session, str(self.project), name)
+        with patch.object(recovery, "close_terminal"):
+            recovery.finish(token, os.getpid(), 0)
+        return token
+
+    def confirm_resume(self, command):
+        words = shlex.split(command)
+        token = next(
+            word.split("=", 1)[1]
+            for word in words
+            if word.startswith("COPILOT_GUAKE_LAUNCH_ID=")
+        )
+        session_id = words[-1]
+        with patch.dict(os.environ, {"COPILOT_GUAKE_LAUNCH_ID": token}):
+            self.start()
+        recovery.record(token, session_id, words[2])
 
     def test_normal_exit_removes_record_and_late_hooks_cannot_recreate_it(self):
         token = self.start()
@@ -220,6 +240,160 @@ class GuakeRecoveryTests(unittest.TestCase):
         with ThreadPoolExecutor(max_workers=4) as executor:
             tokens = list(executor.map(launch, range(8)))
         self.assertEqual(set(self.entries()), set(tokens))
+
+    def test_stash_saves_exact_session_before_closing_and_skips_auto_restore(self):
+        token = self.start()
+        recovery.stash(token, self.session, str(self.project), "Investigate login")
+
+        def closed(pid):
+            entry = self.entries()[token]
+            self.assertEqual(entry["session_id"], self.session)
+            self.assertEqual(entry["cwd"], str(self.project))
+            self.assertEqual(entry["name"], "Investigate login")
+            self.assertIsNone(entry["owner"])
+            self.assertNotIn("close_requested", entry)
+
+        with patch.object(recovery, "close_terminal", side_effect=closed) as close:
+            recovery.finish(token, os.getpid(), 0)
+            close.assert_called_once_with(os.getpid())
+        with patch.object(recovery, "open_tab") as reopen:
+            self.assertEqual(recovery.restore(), 0)
+            reopen.assert_not_called()
+
+    def test_pop_reopens_newest_stash_in_saved_directory_without_exec(self):
+        older = self.stashed("Older task")
+        self.session = str(uuid.uuid4())
+        (self.home / "session-state" / self.session).mkdir()
+        newest = self.stashed("Newer task")
+
+        def reopen(command):
+            self.assertTrue(
+                command.startswith(f"cd -- {shlex.quote(str(self.project))} && env ")
+            )
+            self.assertNotIn("exec", shlex.split(command))
+            self.assertEqual(shlex.split(command)[-2:], ["--resume", self.session])
+            self.assertIn("stashed_at", self.entries()[newest])
+            self.confirm_resume(command)
+
+        with patch.object(recovery, "open_tab", side_effect=reopen) as opened:
+            self.assertEqual(recovery.pop_stash(), 0)
+            opened.assert_called_once()
+        self.assertIn("stashed_at", self.entries()[older])
+        self.assertNotIn("stashed_at", self.entries()[newest])
+
+    def test_selected_stash_can_be_older_than_latest(self):
+        older = self.stashed("Older task")
+        self.session = str(uuid.uuid4())
+        (self.home / "session-state" / self.session).mkdir()
+        newest = self.stashed("Newer task")
+        with (
+            patch.object(recovery, "choose_stash", return_value=older) as choose,
+            patch.object(recovery, "open_tab", side_effect=self.confirm_resume),
+        ):
+            self.assertEqual(recovery.pop_stash(select=True), 0)
+        self.assertEqual(
+            [token for token, _ in choose.call_args.args[0]], [newest, older]
+        )
+        self.assertNotIn("stashed_at", self.entries()[older])
+        self.assertIn("stashed_at", self.entries()[newest])
+
+    def test_failed_or_unconfirmed_pop_preserves_stash(self):
+        token = self.stashed()
+        with (
+            patch.object(
+                recovery, "open_tab", side_effect=OSError("Guake unavailable")
+            ),
+            self.assertRaises(OSError),
+        ):
+            recovery.pop_stash()
+        with (
+            patch.object(recovery, "open_tab"),
+            patch.object(recovery.time, "monotonic", side_effect=[0, 31]),
+            self.assertRaises(TimeoutError),
+        ):
+            recovery.pop_stash()
+        with patch.dict(os.environ, {"COPILOT_GUAKE_LAUNCH_ID": token}):
+            self.start()
+        with patch.object(recovery, "close_terminal") as close:
+            recovery.finish(token, os.getpid(), 1)
+            close.assert_not_called()
+        self.assertIn("stashed_at", self.entries()[token])
+        self.assertFalse(recovery.running(self.entries()[token]))
+
+    def test_missing_saved_directory_does_not_open_tab_or_remove_stash(self):
+        token = self.stashed()
+        self.project.rmdir()
+        with patch.object(recovery, "open_tab") as reopen:
+            with self.assertRaises(ValueError):
+                recovery.pop_stash()
+            reopen.assert_not_called()
+        self.assertIn("stashed_at", self.entries()[token])
+
+    def test_picker_cancellation_preserves_stash(self):
+        token = self.stashed()
+        with (
+            patch.object(recovery.shutil, "which", return_value="/usr/bin/fzf"),
+            patch.object(
+                recovery.subprocess,
+                "run",
+                return_value=subprocess.CompletedProcess([], 130, stdout=""),
+            ),
+            patch.object(recovery, "open_tab") as reopen,
+        ):
+            self.assertEqual(recovery.pop_stash(select=True), 0)
+            reopen.assert_not_called()
+        self.assertIn("stashed_at", self.entries()[token])
+
+    def test_picker_selects_fzf_result_or_numbered_fallback(self):
+        token = self.stashed()
+        stashed = [(token, self.entries()[token])]
+        with (
+            patch.object(recovery.shutil, "which", return_value="/usr/bin/fzf"),
+            patch.object(
+                recovery.subprocess,
+                "run",
+                return_value=subprocess.CompletedProcess(
+                    [], 0, stdout="1\tPaused task\t/project\n"
+                ),
+            ),
+        ):
+            self.assertEqual(recovery.choose_stash(stashed), token)
+        with (
+            patch.object(recovery.shutil, "which", return_value=None),
+            patch("builtins.input", return_value="1"),
+            patch("builtins.print"),
+        ):
+            self.assertEqual(recovery.choose_stash(stashed), token)
+
+    def test_unknown_stash_launch_is_rejected(self):
+        with self.assertRaises(ValueError):
+            recovery.stash(str(uuid.uuid4()), self.session, str(self.project), "")
+        self.assertEqual(self.entries(), {})
+
+    def test_close_only_signals_this_launchs_terminal_shell(self):
+        guake = {"pid": 42}
+        with (
+            patch.object(recovery.os, "getsid", return_value=100),
+            patch.object(recovery, "guake_owner", return_value=guake),
+            patch.object(recovery, "owner", return_value={"pid": 100}),
+            patch.object(recovery.os, "kill") as kill,
+        ):
+            recovery.close_terminal(200)
+            kill.assert_called_once_with(100, signal.SIGHUP)
+        with (
+            patch.object(recovery.os, "getsid", return_value=100),
+            patch.object(recovery, "guake_owner", side_effect=[guake, None]),
+            patch.object(recovery.os, "kill") as kill,
+        ):
+            with self.assertRaises(ValueError):
+                recovery.close_terminal(200)
+            kill.assert_not_called()
+        with (
+            patch.object(recovery.os, "getsid", return_value=200),
+            patch.object(recovery.os, "kill") as kill,
+        ):
+            recovery.close_terminal(200)
+            kill.assert_not_called()
 
     def test_invalid_session_id_cannot_become_a_restore_command(self):
         token = self.start()

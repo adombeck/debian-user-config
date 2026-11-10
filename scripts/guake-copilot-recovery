@@ -1,11 +1,13 @@
 #!/usr/bin/python3
-"""Track Guake's Copilot launches and reopen interrupted sessions at startup."""
+"""Track, recover, and stash Copilot sessions in Guake."""
 
 import argparse
 import fcntl
 import json
 import os
 import shlex
+import shutil
+import signal
 import subprocess
 import sys
 import tempfile
@@ -115,39 +117,76 @@ def begin(pid, tab):
             "recovering": bool(previous),
             "confirmed": False,
         }
+        if "stashed_at" in previous:
+            entries[token].update(
+                stashed_at=previous["stashed_at"], name=previous.get("name", "")
+            )
     return token
 
 
-def record(token, session_id, cwd):
+def record(token, session_id, cwd, stash_name=None):
     token, session_id = identifier(token), identifier(session_id)
     if not Path(cwd).is_absolute():
         raise ValueError("Session directory must be absolute")
     with locked_state() as entries:
         if token not in entries:
+            if stash_name is not None:
+                raise ValueError("This session is not tracked by the Guake launcher")
             return
         # A manually resumed conversation supersedes an older recovery record.
         for other in list(entries):
             if other != token and entries[other].get("session_id") == session_id:
                 del entries[other]
         entries[token].update(session_id=session_id, cwd=cwd, confirmed=True)
+        if stash_name is not None:
+            entries[token].update(
+                stashed_at=time.time(), name=stash_name, close_requested=True
+            )
+        else:
+            for key in ("stashed_at", "name", "close_requested"):
+                entries[token].pop(key, None)
+
+
+def stash(token, session_id, cwd, name):
+    record(token, session_id, cwd, stash_name=name)
+
+
+def close_terminal(pid):
+    # Exiting the terminal's own shell avoids Guake's selected-tab API, which
+    # could close an unrelated tab if focus changes between D-Bus calls.
+    terminal_pid = os.getsid(pid)
+    if terminal_pid == pid:
+        return
+    guake = guake_owner(pid)
+    if not guake or guake_owner(terminal_pid) != guake:
+        raise ValueError("Cannot identify this launch's Guake terminal shell")
+    if owner(terminal_pid) is None:
+        raise ValueError("The Guake terminal shell is no longer running")
+    os.kill(terminal_pid, signal.SIGHUP)
 
 
 def finish(token, pid, status):
     token = identifier(token)
     identity = owner(pid)
+    close_requested = False
     with locked_state() as entries:
         entry = entries.get(token)
         if not identity or not entry or entry.get("owner") != identity:
             return
         guake = entry.get("guake_owner")
         guake_died = guake is not None and owner(guake["pid"]) != guake
-        if guake_died or (status and entry["recovering"] and not entry["confirmed"]):
+        if "stashed_at" in entry:
+            entry["owner"] = None
+            close_requested = entry.pop("close_requested", False) and not guake_died
+        elif guake_died or (status and entry["recovering"] and not entry["confirmed"]):
             entry["owner"] = None
         else:
             del entries[token]
+    if close_requested:
+        close_terminal(pid)
 
 
-def recovery_command(token, entry):
+def recovery_command(token, entry, replace_shell=True):
     session_id = identifier(entry["session_id"])
     cwd = entry["cwd"]
     if not Path(cwd).is_absolute() or not Path(cwd).is_dir():
@@ -162,7 +201,8 @@ def recovery_command(token, entry):
         "--resume",
         session_id,
     ]
-    return f"cd -- {shlex.quote(cwd)} && exec {shlex.join(command)}"
+    prefix = "exec " if replace_shell else ""
+    return f"cd -- {shlex.quote(cwd)} && {prefix}{shlex.join(command)}"
 
 
 def open_tab(command):
@@ -197,7 +237,12 @@ def restore():
             try:
                 with locked_state() as entries:
                     entry = entries.get(token)
-                    if not entry or not entry.get("session_id") or running(entry):
+                    if (
+                        not entry
+                        or not entry.get("session_id")
+                        or running(entry)
+                        or "stashed_at" in entry
+                    ):
                         continue
                     if any(
                         running(other)
@@ -225,6 +270,74 @@ def restore():
     return int(failed)
 
 
+def choose_stash(stashed):
+    rows = []
+    for index, (_, entry) in enumerate(stashed, 1):
+        label = " ".join((entry.get("name") or entry["session_id"]).split())
+        directory = " ".join(entry["cwd"].split())
+        rows.append(f"{index}\t{label}\t{directory}")
+    if shutil.which("fzf"):
+        result = subprocess.run(
+            ["fzf", "--no-multi", "--prompt=Stashed sessions> ", "--with-nth=2.."],
+            check=False,
+            input="\n".join(rows) + "\n",
+            text=True,
+            capture_output=True,
+        )
+        if result.returncode in (1, 130):
+            return None
+        result.check_returncode()
+        selection = result.stdout.split("\t", 1)[0].strip()
+    else:
+        print("\n".join(rows))
+        try:
+            selection = input("Resume stash number (Enter to cancel): ").strip()
+        except EOFError:
+            return None
+        if not selection:
+            return None
+    index = int(selection)
+    if not 1 <= index <= len(stashed):
+        raise ValueError("Invalid stash selection")
+    return stashed[index - 1][0]
+
+
+def pop_stash(select=False):
+    with locked_state() as entries:
+        stashed = sorted(
+            (
+                (token, entry)
+                for token, entry in entries.items()
+                if "stashed_at" in entry and not running(entry)
+            ),
+            key=lambda item: item[1]["stashed_at"],
+            reverse=True,
+        )
+    if not stashed:
+        print("No stashed Copilot sessions.")
+        return 0
+    token = choose_stash(stashed) if select else stashed[0][0]
+    if token is None:
+        return 0
+    directory = copilot_home() / "guake-recovery"
+    with (directory / "restore.lock").open("a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        with locked_state() as entries:
+            entry = entries.get(token)
+            if not entry or "stashed_at" not in entry or running(entry):
+                raise ValueError("That stash has already been resumed")
+            command = recovery_command(token, entry, replace_shell=False)
+        open_tab(command)
+        deadline = time.monotonic() + 30
+        while time.monotonic() < deadline:
+            with locked_state() as entries:
+                entry = entries.get(token)
+                if entry is None or "stashed_at" not in entry:
+                    return 0
+            time.sleep(0.05)
+        raise TimeoutError("Resume not confirmed; the session remains stashed")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="command")
@@ -240,6 +353,13 @@ def main():
     end.add_argument("pid", type=int)
     end.add_argument("status", type=int)
     commands.add_parser("restore")
+    save = commands.add_parser("stash")
+    save.add_argument("token")
+    save.add_argument("session_id")
+    save.add_argument("cwd")
+    save.add_argument("name")
+    commands.add_parser("unstash").add_argument("token")
+    commands.add_parser("pop").add_argument("--list", action="store_true")
     args = parser.parse_args()
     try:
         if args.command == "start":
@@ -248,9 +368,18 @@ def main():
             record(args.token, args.session_id, args.cwd)
         elif args.command == "finish":
             finish(args.token, args.pid, args.status)
+        elif args.command == "stash":
+            stash(args.token, args.session_id, args.cwd, args.name)
+        elif args.command == "unstash":
+            with locked_state() as entries:
+                entry = entries.get(identifier(args.token))
+                if entry:
+                    entry.pop("close_requested", None)
+        elif args.command == "pop":
+            return pop_stash(args.list)
         else:
             return restore()
-    except (OSError, TypeError, ValueError) as error:
+    except (OSError, TypeError, ValueError, subprocess.SubprocessError) as error:
         print(f"Guake Copilot recovery: {error}", file=sys.stderr)
         return 1
     return 0

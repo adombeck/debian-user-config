@@ -148,8 +148,8 @@ cleanup_guake_recovery() {
 }
 cleanup_copilot_launcher() {
     local status=$?
-    cleanup_guake_recovery "$status"
     cleanup_e2e_libvirt
+    cleanup_guake_recovery "$status"
 }
 trap 'cleanup_guake_recovery "$?"' EXIT
 if [[ -t 0 && -t 1 && -n "${GUAKE_TAB_UUID:-}" && "$RUN_INTERACTIVE_SHELL" == false ]]; then
