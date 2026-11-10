@@ -58,6 +58,38 @@ class GuakeRecoveryTests(unittest.TestCase):
         recovery.record(token, self.session, str(self.project))
         self.assertEqual(self.entries(), {})
 
+    def test_guake_crash_preserves_record_even_when_wrapper_cleans_up(self):
+        guake = {**recovery.owner(os.getpid()), "start": "dead-guake"}
+        with patch.object(recovery, "guake_owner", return_value=guake):
+            token = self.start()
+        recovery.record(token, self.session, str(self.project))
+        recovery.finish(token, os.getpid(), 0)
+        entry = self.entries()[token]
+        self.assertEqual(entry["session_id"], self.session)
+        self.assertFalse(recovery.running(entry))
+
+    def test_tab_close_clears_record_while_guake_is_alive(self):
+        with patch.object(
+            recovery, "guake_owner", return_value=recovery.owner(os.getpid())
+        ):
+            token = self.start()
+        recovery.record(token, self.session, str(self.project))
+        recovery.finish(token, os.getpid(), 129)
+        self.assertEqual(self.entries(), {})
+
+    def test_guake_owner_finds_terminal_ancestor(self):
+        pid = os.getpid()
+        identity = recovery.owner(pid)
+        original_read = Path.read_text
+
+        def read(path, *args, **kwargs):
+            if path == Path(f"/proc/{pid}/comm"):
+                return "guake\n"
+            return original_read(path, *args, **kwargs)
+
+        with patch.object(Path, "read_text", read):
+            self.assertEqual(recovery.guake_owner(pid), identity)
+
     @unittest.skipIf(os.getuid() == 0, "The Copilot sandbox refuses to run as root")
     def test_wrapper_clears_registration_when_preflight_fails(self):
         master, slave = pty.openpty()

@@ -48,6 +48,21 @@ def running(entry):
     return bool(saved and owner(saved["pid"]) == saved)
 
 
+def guake_owner(pid):
+    seen = set()
+    while pid > 1 and pid not in seen:
+        seen.add(pid)
+        try:
+            process = Path(f"/proc/{pid}")
+            fields = (process / "stat").read_text().rsplit(") ", 1)[1].split()
+            if (process / "comm").read_text().strip() == "guake":
+                return owner(pid)
+            pid = int(fields[1])
+        except (OSError, ValueError, IndexError):
+            break
+    return None
+
+
 @contextmanager
 def locked_state():
     directory = copilot_home() / "guake-recovery"
@@ -92,6 +107,7 @@ def begin(pid, tab):
             raise ValueError("This Copilot launch is already running")
         entries[token] = {
             "owner": identity,
+            "guake_owner": guake_owner(pid),
             "tab": tab,
             "session_id": previous.get("session_id"),
             "cwd": previous.get("cwd", str(Path.cwd())),
@@ -123,7 +139,9 @@ def finish(token, pid, status):
         entry = entries.get(token)
         if not identity or not entry or entry.get("owner") != identity:
             return
-        if status and entry["recovering"] and not entry["confirmed"]:
+        guake = entry.get("guake_owner")
+        guake_died = guake is not None and owner(guake["pid"]) != guake
+        if guake_died or (status and entry["recovering"] and not entry["confirmed"]):
             entry["owner"] = None
         else:
             del entries[token]
