@@ -8,6 +8,9 @@ import tempfile
 import time
 import unittest
 from pathlib import Path
+from unittest.mock import call, patch
+
+from scripts.cache.service import map_user_namespace
 
 ROOT = Path(__file__).resolve().parents[1]
 SERVICE = ROOT / "scripts/cache/service.py"
@@ -22,6 +25,45 @@ def wait_for(predicate, process=None):
         if time.monotonic() >= deadline:
             raise AssertionError("Timed out waiting for the cache keeper")
         time.sleep(0.05)
+
+
+class UserNamespaceMappingTests(unittest.TestCase):
+    def test_root_maps_to_caller_and_subordinate_ids_use_first_assigned_range(self):
+        with patch("scripts.cache.service.pwd.getpwuid") as account, patch(
+            "scripts.cache.service.subprocess.check_output",
+            return_value="0: caller 100000 65536\n1: caller 200000 65536\n",
+        ) as lookup, patch("scripts.cache.service.subprocess.run") as run:
+            account.return_value.pw_name = "caller"
+            map_user_namespace(123)
+        self.assertEqual(
+            lookup.call_args_list,
+            [
+                call(["/usr/bin/getsubids", "caller"], text=True),
+                call(["/usr/bin/getsubids", "-g", "caller"], text=True),
+            ],
+        )
+        self.assertEqual(
+            run.call_args_list,
+            [
+                call([
+                    "/usr/bin/newuidmap", "123", "0", str(os.getuid()),
+                    "1", "1", "100000", "65536",
+                ], check=True),
+                call([
+                    "/usr/bin/newgidmap", "123", "0", str(os.getgid()),
+                    "1", "1", "100000", "65536",
+                ], check=True),
+            ],
+        )
+
+    def test_missing_subordinate_ids_are_rejected_before_mapping(self):
+        with patch(
+            "scripts.cache.service.subprocess.check_output", return_value="",
+        ), patch("scripts.cache.service.subprocess.run") as run, self.assertRaisesRegex(
+            RuntimeError, "No subordinate UID range",
+        ):
+            map_user_namespace(123)
+        run.assert_not_called()
 
 
 class SharedCacheTests(unittest.TestCase):
@@ -59,6 +101,9 @@ runtime = Path(args[-1])
 (runtime / "args.json").write_text(json.dumps(args))
 os.write(fd, json.dumps({"child-pid": os.getpid()}).encode())
 os.close(fd)
+userns_fd = int(args[args.index("--userns-block-fd") + 1])
+os.read(userns_fd, 1)
+os.close(userns_fd)
 if os.environ.get("FAKE_KEEPER_FAIL"):
     sys.exit(7)
 (runtime / "mounted").touch()
@@ -82,14 +127,9 @@ while True:
                 "/usr/bin/python3",
                 "-c",
                 """
-import subprocess
-import sys
 from unittest.mock import patch
 from scripts.cache.service import main
-original_popen = subprocess.Popen
-def launch_worker(command, **kwargs):
-    return original_popen(command[command.index(sys.argv[2]):], **kwargs)
-with patch("scripts.cache.service.subprocess.Popen", new=launch_worker):
+with patch("scripts.cache.service.map_user_namespace"):
     raise SystemExit(main())
 """,
             ]

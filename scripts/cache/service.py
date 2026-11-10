@@ -4,6 +4,7 @@ import argparse
 import fcntl
 import json
 import os
+import pwd
 import select
 import signal
 import subprocess
@@ -21,6 +22,27 @@ def stop_worker(worker):
             worker.wait(timeout=10)
 
 
+def map_user_namespace(pid):
+    user = pwd.getpwuid(os.getuid()).pw_name
+    for kind, host_id, options in (
+        ("uid", os.getuid(), []),
+        ("gid", os.getgid(), ["-g"]),
+    ):
+        ranges = subprocess.check_output(
+            ["/usr/bin/getsubids", *options, user], text=True,
+        ).splitlines()
+        if not ranges:
+            raise RuntimeError(f"No subordinate {kind.upper()} range assigned to {user}")
+        start, count = ranges[0].split()[-2:]
+        subprocess.run(
+            [
+                f"/usr/bin/new{kind}map", str(pid),
+                "0", str(host_id), "1", "1", start, count,
+            ],
+            check=True,
+        )
+
+
 def run(runtime, bwrap, overlay_args):
     namespace_pid = runtime / "namespace.pid"
     mounted = runtime / "mounted"
@@ -29,20 +51,25 @@ def run(runtime, bwrap, overlay_args):
     mounted.unlink(missing_ok=True)
     version.unlink(missing_ok=True)
     info_read, info_write = os.pipe()
+    userns_read, userns_write = os.pipe()
     worker = None
     # The manager holds lock until namespace.pid is published. On shutdown we
     # hold it until the mounts are gone, so a new keeper cannot race teardown.
     with (runtime / "lock").open("a") as lock, (runtime / "leases").open("a") as leases:
         try:
+            # Let the profiled bwrap create the namespace before assigning IDs;
+            # unconfined unshare would acquire Ubuntu's restrictive userns profile.
             worker = subprocess.Popen(
                 [
-                    "/usr/bin/unshare",
-                    "--user",
-                    "--map-root-user",
-                    "--map-users=auto",
-                    "--map-groups=auto",
-                    "--",
                     str(bwrap),
+                    "--unshare-user",
+                    "--userns-block-fd",
+                    str(userns_read),
+                    "--uid",
+                    "0",
+                    "--gid",
+                    "0",
+                    "--unshare-pid",
                     "--unshare-ipc",
                     "--unshare-uts",
                     "--die-with-parent",
@@ -64,15 +91,21 @@ def run(runtime, bwrap, overlay_args):
                     "--",
                     str(runtime),
                 ],
-                pass_fds=(info_write,),
+                pass_fds=(info_write, userns_read),
             )
             os.close(info_write)
             info_write = None
+            os.close(userns_read)
+            userns_read = None
             if not select.select([info_read], [], [], 30)[0]:
                 raise RuntimeError("Shared cache namespace launcher did not start")
             with os.fdopen(info_read) as stream:
                 info_read = None
                 child_pid = json.load(stream)["child-pid"]
+            map_user_namespace(child_pid)
+            os.write(userns_write, b"1")
+            os.close(userns_write)
+            userns_write = None
             deadline = time.monotonic() + 30
             while not mounted.exists():
                 if worker.poll() is not None or time.monotonic() >= deadline:
@@ -100,7 +133,7 @@ def run(runtime, bwrap, overlay_args):
             stop_worker(worker)
             mounted.unlink(missing_ok=True)
             version.unlink(missing_ok=True)
-            for fd in (info_read, info_write):
+            for fd in (info_read, info_write, userns_read, userns_write):
                 if fd is not None:
                     os.close(fd)
 
