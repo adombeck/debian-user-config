@@ -28,6 +28,76 @@ from scripts.e2e.copilot_e2e_session_vm import (
 )
 
 
+class TestRunsDirectoryTests(unittest.TestCase):
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.root = Path(temporary.name)
+        self.parent = self.root / "test-runs"
+        wrapper = Path(__file__).resolve().parents[1] / "scripts/copilot"
+        source = wrapper.read_text()
+        start = source.index('    if [[ -L "$AUTHD_E2E_TEST_RUNS_PARENT"')
+        end = source.index('    E2E_LIBVIRT_SOCKET_DIR=', start)
+        self.script = source[start:end]
+
+    def launch(self, user_id=None, session_id="1234abcd"):
+        return subprocess.run(
+            ["/usr/bin/bash", "-euc", self.script],
+            env={
+                **os.environ,
+                "AUTHD_E2E_TEST_RUNS_PARENT": str(self.parent),
+                "USER_ID": str(os.getuid() if user_id is None else user_id),
+                "E2E_LIBVIRT_SESSION_ID": session_id,
+            },
+            capture_output=True,
+            text=True,
+            check=False,
+            timeout=10,
+        )
+
+    def test_missing_parent_is_created_with_private_session_directory(self):
+        result = self.launch()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        session = self.parent / "copilot-1234abcd"
+        for directory in (self.parent, session):
+            self.assertTrue(directory.is_dir())
+            self.assertEqual(directory.stat().st_mode & 0o777, 0o700)
+
+    def test_existing_parent_and_other_sessions_are_preserved(self):
+        self.parent.mkdir(mode=0o750)
+        other_session = self.parent / "copilot-87654321"
+        other_session.mkdir()
+        artifact = other_session / "report.html"
+        artifact.write_text("existing report")
+        result = self.launch()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.parent.stat().st_mode & 0o777, 0o750)
+        self.assertEqual(artifact.read_text(), "existing report")
+
+    def test_invalid_parent_is_rejected(self):
+        for kind in ("file", "symlink", "dangling-symlink"):
+            with self.subTest(kind=kind):
+                if kind == "file":
+                    self.parent.touch()
+                else:
+                    target = self.root if kind == "symlink" else self.root / "missing"
+                    self.parent.symlink_to(target)
+                try:
+                    result = self.launch()
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertIn("test runs directory is invalid", result.stderr)
+                finally:
+                    self.parent.unlink()
+        self.assertFalse((self.root / "copilot-1234abcd").exists())
+
+    def test_parent_owned_by_another_user_is_rejected(self):
+        self.parent.mkdir()
+        result = self.launch(user_id=os.getuid() + 1)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("not owned by the current user", result.stderr)
+        self.assertEqual(list(self.parent.iterdir()), [])
+
+
 class InitialBaselineTests(unittest.TestCase):
     def setUp(self):
         temporary = tempfile.TemporaryDirectory()

@@ -1126,9 +1126,12 @@ if [[ "$E2E_TESTS_ENABLED" == true ]]; then
     AUTHD_E2E_SESSION_DATA_CREATED=true
 
     AUTHD_E2E_TEST_RUNS_PARENT="/run/user/$USER_ID/authd-e2e-test-runs"
-    if [[ -L "$AUTHD_E2E_TEST_RUNS_PARENT" || ! -d "$AUTHD_E2E_TEST_RUNS_PARENT" ]]; then
-        echo "error: authd E2E test runs directory is missing or invalid: $AUTHD_E2E_TEST_RUNS_PARENT" >&2
+    if [[ -L "$AUTHD_E2E_TEST_RUNS_PARENT" ||
+        ( -e "$AUTHD_E2E_TEST_RUNS_PARENT" && ! -d "$AUTHD_E2E_TEST_RUNS_PARENT" ) ]]; then
+        echo "error: authd E2E test runs directory is invalid: $AUTHD_E2E_TEST_RUNS_PARENT" >&2
         exit 1
+    elif [[ ! -d "$AUTHD_E2E_TEST_RUNS_PARENT" ]]; then
+        mkdir -m 700 "$AUTHD_E2E_TEST_RUNS_PARENT"
     fi
     if [[ "$(stat -c '%u' "$AUTHD_E2E_TEST_RUNS_PARENT")" != "$USER_ID" ]]; then
         echo "error: authd E2E test runs directory is not owned by the current user" >&2
