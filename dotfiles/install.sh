@@ -51,7 +51,7 @@ for f in "$DIR"/.[!.]*; do
     # committing them to to git.
     while IFS= read -u3 -r -d '' c; do
       maybe_create_symlink "$c"
-    done 3< <(find "${f}" -type f -o -type l -print0)
+    done 3< <(find "${f}" \( -type f -o -type l \) -print0)
   else
     # For all other files and directories, just symlink the file or directory
     # itself.
