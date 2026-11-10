@@ -57,6 +57,117 @@ class RepositoryRoutingTests(unittest.TestCase):
         cache.mkdir(exist_ok=True)
         (cache / "current-intellij-project").write_text(str(path))
 
+    def branch(self, repo, name, remote, local=True):
+        subprocess.run(
+            ["git", "-C", str(repo), "-c", "user.name=Test",
+             "-c", "user.email=test@example.invalid", "commit", "--quiet",
+             "--allow-empty", "-m", "Initial commit"],
+            check=True,
+        )
+        subprocess.run(
+            ["git", "-C", str(repo), "update-ref", f"refs/remotes/{remote}/{name}", "HEAD"],
+            check=True,
+        )
+        if local:
+            subprocess.run(
+                ["git", "-C", str(repo), "branch", "--quiet", "--track", name,
+                 f"{remote}/{name}"],
+                check=True,
+            )
+
+    def assert_branch_repository(self, authd, clipboard, expected, fetch_remote=None):
+        real_run = subprocess.run
+
+        def run_command(command, **kwargs):
+            if command[0] == "/tools/de-worktree":
+                return subprocess.CompletedProcess(command, 0, str(expected) + "\n", "")
+            if command[0] == "gdbus":
+                return subprocess.CompletedProcess(command, 0)
+            return real_run(command, **kwargs)
+
+        with (
+            patch.object(shortcut, "AUTHD_REPO", authd),
+            patch.object(shortcut, "desktop_tool", return_value="/tools/de-worktree"),
+            patch.object(shortcut, "notify"),
+            patch.object(shortcut, "ALT", False),
+            patch.object(shortcut.subprocess, "run", side_effect=run_command) as run,
+            patch.object(shortcut, "run_command_with_error_notification", return_value=0) as fetch,
+        ):
+            self.assertTrue(shortcut.open_branch_worktree(clipboard))
+        commands = [call.args[0] for call in run.call_args_list]
+        self.assertIn([
+            "/tools/de-worktree", "-C", str(expected), "--intellij",
+            clipboard.split(":")[-1],
+        ], commands)
+        if fetch_remote:
+            self.assertEqual(fetch.call_args.args[0], [
+                "git", "--no-pager", "fetch", "--no-recurse-submodules",
+                fetch_remote, clipboard.split(":")[-1],
+            ])
+            self.assertEqual(fetch.call_args.kwargs["cwd"], expected)
+        else:
+            fetch.assert_not_called()
+
+    def test_private_upstream_routes_to_private_checkout(self):
+        authd = self.checkout("authd", "git@github.com:canonical/authd.git")
+        private = self.checkout("authd-private", "git@github.com:canonical/authd-private.git")
+        subprocess.run(
+            ["git", "-C", str(authd), "remote", "add", "security",
+             "https://github.com/canonical/authd-private.git"],
+            check=True,
+        )
+        branch = "udeng-12171-username-validation"
+        self.branch(authd, branch, "security")
+        self.branch(private, branch, "origin")
+        self.active_project(authd)
+        self.assert_branch_repository(authd, branch, private)
+        self.assert_branch_repository(authd, f"security:{branch}", private, "origin")
+
+    def test_remote_only_private_branch_routes_to_private_checkout(self):
+        authd = self.checkout("authd", "git@github.com:canonical/authd.git")
+        private = self.checkout("authd-private", "git@github.com:canonical/authd-private.git")
+        subprocess.run(
+            ["git", "-C", str(authd), "remote", "add", "private",
+             "ssh://git@github.com/canonical/authd-private.git"],
+            check=True,
+        )
+        self.branch(authd, "topic", "private", local=False)
+        self.branch(private, "topic", "origin", local=False)
+        self.assert_branch_repository(authd, "topic", private)
+
+    def test_private_branch_missing_in_private_checkout_is_fetched(self):
+        authd = self.checkout("authd", "git@github.com:canonical/authd.git")
+        private = self.checkout("authd-private", "git@github.com:canonical/authd-private.git")
+        subprocess.run(
+            ["git", "-C", str(authd), "remote", "add", "private",
+             "git@github.com:canonical/authd-private.git"],
+            check=True,
+        )
+        self.branch(authd, "topic", "private")
+        self.assert_branch_repository(authd, "topic", private, "origin")
+
+    def test_branch_only_in_private_checkout_is_found(self):
+        authd = self.checkout("authd", "git@github.com:canonical/authd.git")
+        private = self.checkout("authd-private", "git@github.com:canonical/authd-private.git")
+        self.branch(private, "topic", "origin")
+        self.assert_branch_repository(authd, "topic", private)
+
+    def test_public_upstream_stays_in_authd_despite_private_branch_with_same_name(self):
+        authd = self.checkout("authd", "git@github.com:canonical/authd.git")
+        private = self.checkout("authd-private", "git@github.com:canonical/authd-private.git")
+        self.branch(authd, "topic", "origin")
+        self.branch(private, "topic", "origin")
+        subprocess.run(
+            ["git", "-C", str(authd), "remote", "add", "private",
+             "git@github.com:canonical/authd-private.git"],
+            check=True,
+        )
+        subprocess.run(
+            ["git", "-C", str(authd), "update-ref", "refs/remotes/private/topic", "HEAD"],
+            check=True,
+        )
+        self.assert_branch_repository(authd, "topic", authd)
+
     def test_url_selects_its_checkout_not_the_active_project(self):
         authd = self.checkout("authd", "git@github.com:canonical/authd.git")
         adsys = self.checkout("adsys", "https://github.com/ubuntu/adsys.git")
@@ -265,7 +376,7 @@ class BranchWorktreeTests(unittest.TestCase):
                     patch.object(shortcut, "ALT", alternate),
                     patch.object(shortcut.subprocess, "Popen") as popen,
                     patch.object(shortcut.subprocess, "run", side_effect=[
-                        subprocess.CompletedProcess([], 0, "topic\n"),
+                        subprocess.CompletedProcess([], 0, "refs/heads/topic\t\n"),
                         subprocess.CompletedProcess([], 0, str(path) + "\n", ""),
                         subprocess.CompletedProcess([], 0),
                         subprocess.CompletedProcess([], 0),
@@ -288,11 +399,12 @@ class BranchWorktreeTests(unittest.TestCase):
             patch.object(shortcut.subprocess, "run", side_effect=[
                 subprocess.CompletedProcess([], 0, ""),
                 subprocess.CompletedProcess([], 0, "origin\n"),
+                subprocess.CompletedProcess([], 0, "https://github.com/canonical/authd.git\n"),
             ]) as run,
             patch.object(shortcut, "run_command_with_error_notification", return_value=1) as fetch,
         ):
             self.assertTrue(shortcut.open_branch_worktree("origin:topic"))
-        self.assertEqual(run.call_count, 2)
+        self.assertEqual(run.call_count, 3)
         self.assertEqual(fetch.call_args.args[0], [
             "git", "--no-pager", "fetch", "--no-recurse-submodules", "origin", "topic",
         ])

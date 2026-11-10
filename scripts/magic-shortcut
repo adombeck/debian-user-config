@@ -122,17 +122,25 @@ def run_github_workflow(tool, url, title, failure_title):
 
 
 def open_branch_worktree(clipboard_content):
-    for repo in (AUTHD_REPO, Path.home() / "projects/adsys"):
+    private_repo = Path.home() / "projects/authd-private"
+    for repo in (AUTHD_REPO, private_repo, Path.home() / "projects/adsys"):
         if not (repo / ".git").exists():
             continue
         result = subprocess.run(
-            ["git", "--no-pager", "for-each-ref", "--format=%(refname:short)",
+            ["git", "--no-pager", "for-each-ref",
+             "--format=%(refname)%09%(upstream:remotename)",
              f"refs/heads/{clipboard_content}", f"refs/remotes/*/{clipboard_content}"],
             cwd=repo, capture_output=True, text=True,
         )
         branch = clipboard_content
         remote = None
+        source_remote = None
         if result.returncode == 0 and result.stdout.strip():
+            ref, _, source_remote = result.stdout.splitlines()[0].partition("\t")
+            if ref.startswith("refs/remotes/"):
+                source_remote = ref.removeprefix("refs/remotes/").removesuffix(
+                    f"/{branch}"
+                )
             break
         if clipboard_content.count(":") == 1:
             remote, branch = clipboard_content.split(":", 1)
@@ -140,9 +148,32 @@ def open_branch_worktree(clipboard_content):
                 ["git", "--no-pager", "remote"], cwd=repo, capture_output=True, text=True,
             )
             if remotes.returncode == 0 and remote in remotes.stdout.splitlines():
+                source_remote = remote
                 break
     else:
         return False
+
+    if repo == AUTHD_REPO and source_remote and (private_repo / ".git").exists():
+        upstream = subprocess.run(
+            ["git", "--no-pager", "remote", "get-url", source_remote],
+            cwd=repo, capture_output=True, text=True,
+        )
+        if upstream.returncode == 0 and re.fullmatch(
+            r"(?:https?://github\.com/|git@github\.com:|ssh://git@github\.com/)"
+            r"canonical/authd-private(?:\.git)?/?",
+            upstream.stdout.strip(), re.IGNORECASE,
+        ):
+            repo = private_repo
+            # Remote names are local to each checkout; use its origin instead.
+            remote = "origin"
+            if ":" not in clipboard_content:
+                existing = subprocess.run(
+                    ["git", "--no-pager", "for-each-ref", "--format=%(refname)",
+                     f"refs/heads/{branch}", f"refs/remotes/origin/{branch}"],
+                    cwd=repo, capture_output=True, text=True,
+                )
+                if existing.returncode == 0 and existing.stdout.strip():
+                    remote = None
 
     try:
         command = [desktop_tool("de-worktree"), "-C", str(repo), "--intellij"]
@@ -548,7 +579,7 @@ def main():
             subprocess.run(["xdg-open", clipboard_content])
         return
 
-    # Resolve branch names in authd, then adsys.
+    # Resolve branch names in authd, authd-private, then adsys.
     # The default shortcut opens it in Guake; the alternate shortcut opens IntelliJ.
     if open_branch_worktree(clipboard_content):
         return
