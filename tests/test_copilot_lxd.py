@@ -7,6 +7,75 @@ import tempfile
 import unittest
 import uuid
 from pathlib import Path
+from unittest.mock import patch
+
+from scripts.lxd.service import run
+
+
+class PrivateLXDLauncherTests(unittest.TestCase):
+    def test_profiled_launcher_creates_user_namespace_before_bubblewrap(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            launcher = root / "copilot-lxd-bwrap"
+            with patch.object(Path, "resolve", return_value=Path("/snap/lxd/123")), patch.object(
+                Path, "read_text", return_value="0::/test/supervisor\n",
+            ), patch(
+                "scripts.lxd.service.subprocess.Popen", side_effect=RuntimeError("launch captured"),
+            ) as popen, self.assertRaisesRegex(RuntimeError, "launch captured"):
+                run(root, root, root, launcher, Path("/usr/bin/bwrap"))
+            command = popen.call_args.args[0]
+            start = command.index(str(launcher))
+            self.assertEqual(
+                command[start:start + 6],
+                [
+                    str(launcher), "--user", "--map-root-user",
+                    "--map-users=auto", "--map-groups=auto", "--cgroup",
+                ],
+            )
+            self.assertGreater(command.index("/usr/bin/bwrap"), start)
+            self.assertNotIn("/usr/bin/unshare", command)
+
+    def cleanup(self, load_state="not-found", stop_status=1):
+        manager = Path(__file__).resolve().parents[1] / "scripts/lxd/manager.sh"
+        with tempfile.TemporaryDirectory() as directory:
+            return subprocess.run(
+                [
+                    "/usr/bin/bash", "-euc", """
+source "$1"
+exec {PRIVATE_LXD_LOCK_FD}>"$2/lock"
+exec {PRIVATE_LXD_LEASE_FD}>"$2/leases"
+flock -s "$PRIVATE_LXD_LEASE_FD"
+systemd_user() {
+    if [[ "$1" == stop ]]; then
+        return "$STOP_STATUS"
+    fi
+    printf '%s\\n' "$LOAD_STATE"
+}
+cleanup_private_lxd
+""",
+                    "--", str(manager), directory,
+                ],
+                env={**os.environ, "LOAD_STATE": load_state, "STOP_STATUS": str(stop_status)},
+                capture_output=True,
+                text=True,
+                check=False,
+                timeout=10,
+            )
+
+    def test_cleanup_of_collected_unit_does_not_warn(self):
+        result = self.cleanup()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stderr, "")
+
+    def test_cleanup_stop_failure_for_loaded_unit_warns(self):
+        result = self.cleanup(load_state="loaded")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("could not stop the private LXD service", result.stderr)
+
+    def test_successful_cleanup_does_not_warn(self):
+        result = self.cleanup(load_state="loaded", stop_status=0)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stderr, "")
 
 
 class SnapcraftLauncherTests(unittest.TestCase):

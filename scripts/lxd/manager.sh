@@ -55,7 +55,9 @@ start_private_lxd() {
     exec {PRIVATE_LXD_LEASE_FD}>>"$manager/leases"
     flock -s "$PRIVATE_LXD_LEASE_FD"
     if ! systemd_user is-active --quiet "$PRIVATE_LXD_UNIT"; then
-        install -m 755 "$BWRAP_BIN" "$launcher"
+        # Keep the installed AppArmor attachment path, but enter its profile
+        # before unshare can acquire Ubuntu's restrictive userns profile.
+        install -m 755 /usr/bin/unshare "$launcher"
         rm -f -- "$PRIVATE_LXD_STATE/unix.socket"
         systemd_run_user --unit="$PRIVATE_LXD_UNIT" --collect --quiet \
             --property=Type=exec --property=Delegate=yes \
@@ -63,7 +65,7 @@ start_private_lxd() {
             --property=MemoryMax=8G --property=TasksMax=4096 --property=CPUQuota=400% \
             --property=TimeoutStopSec=30 --property=StandardOutput=journal --property=StandardError=journal \
             -- /usr/bin/python3 "$SCRIPT_DIR/lxd/service.py" \
-            "$PRIVATE_LXD_STATE" "$PRIVATE_LXD_RUNTIME" "$PROJECTS_DIR" "$launcher"
+            "$PRIVATE_LXD_STATE" "$PRIVATE_LXD_RUNTIME" "$PROJECTS_DIR" "$launcher" "$BWRAP_BIN"
     fi
     service_pid="$(systemd_user show --property=MainPID --value "$PRIVATE_LXD_UNIT")"
     if [[ ! "$service_pid" =~ ^[1-9][0-9]*$ ]]; then
@@ -165,7 +167,8 @@ cleanup_private_lxd() {
     flock -x "$PRIVATE_LXD_LOCK_FD"
     flock -u "$PRIVATE_LXD_LEASE_FD"
     if flock -xn "$PRIVATE_LXD_LEASE_FD"; then
-        if ! systemd_user stop "$PRIVATE_LXD_UNIT"; then
+        if ! systemd_user stop "$PRIVATE_LXD_UNIT" >/dev/null 2>&1 &&
+            [[ "$(systemd_user show --property=LoadState --value "$PRIVATE_LXD_UNIT" 2>/dev/null)" != not-found ]]; then
             echo "warning: could not stop the private LXD service" >&2
         fi
     fi

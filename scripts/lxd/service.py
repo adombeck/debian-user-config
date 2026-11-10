@@ -17,7 +17,7 @@ def wait_for_byte(fd, process, timeout=30):
         )
 
 
-def run(state, runtime, projects, bwrap):
+def run(state, runtime, projects, launcher, bwrap):
     payload = Path("/snap/lxd/current").resolve(strict=True)
     cgroup = Path("/sys/fs/cgroup") / Path(
         Path("/proc/self/cgroup").read_text().strip().split("::", 1)[1]
@@ -90,7 +90,7 @@ exit 1
                 'echo $$ >"$1/cgroup.procs"; shift; exec "$@"',
                 "--",
                 str(delegated),
-                "/usr/bin/unshare",
+                str(launcher),
                 "--user",
                 "--map-root-user",
                 "--map-users=auto",
@@ -248,6 +248,7 @@ def main():
     parser.add_argument("state", type=Path)
     parser.add_argument("runtime", type=Path)
     parser.add_argument("projects", type=Path)
+    parser.add_argument("launcher", type=Path)
     parser.add_argument("bwrap", type=Path)
     args = parser.parse_args()
     if os.getuid() == 0:
@@ -257,7 +258,7 @@ def main():
         raise SystemExit(0)
 
     signal.signal(signal.SIGTERM, stop)
-    return run(args.state, args.runtime, args.projects, args.bwrap)
+    return run(args.state, args.runtime, args.projects, args.launcher, args.bwrap)
 
 
 if __name__ == "__main__":

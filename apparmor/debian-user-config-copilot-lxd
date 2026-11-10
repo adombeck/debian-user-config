@@ -2,8 +2,8 @@ abi <abi/4.0>,
 
 include <tunables/global>
 
-# This executable is entered only after the launcher creates a rootless user
-# namespace. Bubblewrap limits its filesystem and creates private networking.
+# The launcher enters this profile before creating a rootless user namespace.
+# Bubblewrap then limits its filesystem and creates private networking.
 profile debian-user-config-copilot-lxd @{HOME}/.local/libexec/debian-user-config/copilot-lxd-bwrap flags=(attach_disconnected,mediate_deleted) {
     capability,
     userns,
