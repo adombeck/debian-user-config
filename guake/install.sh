@@ -9,5 +9,17 @@ sudo apt-get install -y guake
 echo "Loading guake config"
 dconf load /org/guake/ < "$DIR/guake.dconf"
 
+echo "Installing Copilot session recovery at Guake startup"
+mkdir -p "$HOME/.local/bin" "$HOME/.copilot/extensions"
+for target in "$HOME/.local/bin/guake-copilot-recovery" "$HOME/.copilot/extensions/guake-recovery"; do
+    if [[ -e "$target" && ! -L "$target" ]]; then
+        echo "Refusing to overwrite $target" >&2
+        exit 1
+    fi
+done
+ln -sfn "$DIR/../scripts/guake-copilot-recovery" "$HOME/.local/bin/guake-copilot-recovery"
+ln -sfn "$DIR/../copilot/extensions/guake-recovery" "$HOME/.copilot/extensions/guake-recovery"
+gsettings set guake.general startup-script "$HOME/.local/bin/guake-copilot-recovery"
+
 echo "Adding keybinding to toggle Guake via F10"
 set-gnome-keybinding.py "Toggle Guake" "guake --toggle" "F10"

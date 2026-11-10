@@ -138,6 +138,28 @@ PROJECTS_DIR="${HOME}/projects"
 COPILOT_HOME="${COPILOT_HOME:-${HOME}/.copilot}"
 HOST_CACHE_DIR="${HOME}/.cache"
 
+GUAKE_RECOVERY_TOKEN=
+cleanup_guake_recovery() {
+    if [[ -n "$GUAKE_RECOVERY_TOKEN" ]]; then
+        COPILOT_HOME="$COPILOT_HOME" "$SCRIPT_DIR/guake-copilot-recovery" \
+            finish "$GUAKE_RECOVERY_TOKEN" "$$" "$1" ||
+            echo "warning: could not clear Guake recovery state" >&2
+    fi
+}
+cleanup_copilot_launcher() {
+    local status=$?
+    cleanup_guake_recovery "$status"
+    cleanup_e2e_libvirt
+}
+trap 'cleanup_guake_recovery "$?"' EXIT
+if [[ -t 0 && -t 1 && -n "${GUAKE_TAB_UUID:-}" && "$RUN_INTERACTIVE_SHELL" == false ]]; then
+    if ! GUAKE_RECOVERY_TOKEN="$(
+        COPILOT_HOME="$COPILOT_HOME" "$SCRIPT_DIR/guake-copilot-recovery" start "$$" "$GUAKE_TAB_UUID"
+    )"; then
+        echo "warning: Guake Copilot recovery is unavailable for this launch" >&2
+    fi
+fi
+
 if [[ ! -d "$PROJECTS_DIR" ]]; then
     echo "error: $PROJECTS_DIR does not exist" >&2
     exit 1
@@ -1093,7 +1115,7 @@ if [[ "$E2E_TESTS_ENABLED" == true ]]; then
         echo "error: could not acquire a shared E2E libvirt lease" >&2
         exit 1
     fi
-    trap cleanup_e2e_libvirt EXIT
+    trap cleanup_copilot_launcher EXIT
 
     E2E_LIBVIRT_SESSION_ID="${E2E_LIBVIRT_LEASE_FILE##*/lease.}"
     if [[ ! "$E2E_LIBVIRT_SESSION_ID" =~ ^[[:alnum:]]{8}$ ]]; then
@@ -1749,6 +1771,12 @@ SANDBOX_ENV_ARGS=(
     --setenv _CONTAINERS_ROOTLESS_GID "$GROUP_ID"
     --setenv PATH "$SANDBOX_PATH"
 )
+if [[ -n "$GUAKE_RECOVERY_TOKEN" ]]; then
+    SANDBOX_ENV_ARGS+=(
+        --setenv COPILOT_GUAKE_LAUNCH_ID "$GUAKE_RECOVERY_TOKEN"
+        --setenv COPILOT_GUAKE_RECOVERY_HELPER "$SCRIPT_DIR/guake-copilot-recovery"
+    )
+fi
 if [[ "$RUN_INTERACTIVE_SHELL" == true ]]; then
     SANDBOX_ENV_ARGS+=(
         --setenv COPILOT_SANDBOX_SHELL true

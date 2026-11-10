@@ -1,0 +1,242 @@
+#!/usr/bin/python3
+"""Track Guake's Copilot launches and reopen interrupted sessions at startup."""
+
+import argparse
+import fcntl
+import json
+import os
+import shlex
+import subprocess
+import sys
+import tempfile
+import time
+import uuid
+from contextlib import contextmanager
+from pathlib import Path
+
+WRAPPER = Path(__file__).resolve().with_name("copilot")
+DBUS_INTERFACE = "org.guake3.RemoteControl"
+
+
+def copilot_home():
+    return Path(os.environ.get("COPILOT_HOME", Path.home() / ".copilot")).resolve()
+
+
+def identifier(value):
+    return str(uuid.UUID(value))
+
+
+def owner(pid):
+    try:
+        process = Path(f"/proc/{pid}")
+        if process.stat().st_uid != os.getuid():
+            return None
+        fields = (process / "stat").read_text().rsplit(") ", 1)[1].split()
+        if fields[0] == "Z":
+            return None
+        return {
+            "boot": Path("/proc/sys/kernel/random/boot_id").read_text().strip(),
+            "pid": pid,
+            "start": fields[19],
+        }
+    except (OSError, IndexError):
+        return None
+
+
+def running(entry):
+    saved = entry.get("owner")
+    return bool(saved and owner(saved["pid"]) == saved)
+
+
+@contextmanager
+def locked_state():
+    directory = copilot_home() / "guake-recovery"
+    directory.mkdir(mode=0o700, parents=True, exist_ok=True)
+    with (directory / "state.lock").open("a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        path = directory / "sessions.json"
+        original = path.read_text() if path.exists() else "{}"
+        entries = json.loads(original)
+        if not isinstance(entries, dict):
+            raise TypeError("Invalid Guake recovery state")
+        yield entries
+        data = json.dumps(entries, sort_keys=True) + "\n"
+        if data == original:
+            return
+        fd, name = tempfile.mkstemp(prefix=".sessions.", dir=directory)
+        temporary = Path(name)
+        try:
+            with os.fdopen(fd, "w") as stream:
+                stream.write(data)
+                stream.flush()
+                os.fsync(stream.fileno())
+            os.replace(temporary, path)
+            directory_fd = os.open(directory, os.O_RDONLY | os.O_DIRECTORY)
+            try:
+                os.fsync(directory_fd)
+            finally:
+                os.close(directory_fd)
+        finally:
+            temporary.unlink(missing_ok=True)
+
+
+def begin(pid, tab):
+    tab = identifier(tab)
+    token = identifier(os.environ.get("COPILOT_GUAKE_LAUNCH_ID", str(uuid.uuid4())))
+    identity = owner(pid)
+    if identity is None:
+        raise ValueError("Copilot launcher is not running")
+    with locked_state() as entries:
+        previous = entries.get(token, {})
+        if running(previous):
+            raise ValueError("This Copilot launch is already running")
+        entries[token] = {
+            "owner": identity,
+            "tab": tab,
+            "session_id": previous.get("session_id"),
+            "cwd": previous.get("cwd", str(Path.cwd())),
+            "opened_at": previous.get("opened_at", time.time()),
+            "recovering": bool(previous),
+            "confirmed": False,
+        }
+    return token
+
+
+def record(token, session_id, cwd):
+    token, session_id = identifier(token), identifier(session_id)
+    if not Path(cwd).is_absolute():
+        raise ValueError("Session directory must be absolute")
+    with locked_state() as entries:
+        if token not in entries:
+            return
+        # A manually resumed conversation supersedes an older recovery record.
+        for other in list(entries):
+            if other != token and entries[other].get("session_id") == session_id:
+                del entries[other]
+        entries[token].update(session_id=session_id, cwd=cwd, confirmed=True)
+
+
+def finish(token, pid, status):
+    token = identifier(token)
+    identity = owner(pid)
+    with locked_state() as entries:
+        entry = entries.get(token)
+        if not identity or not entry or entry.get("owner") != identity:
+            return
+        if status and entry["recovering"] and not entry["confirmed"]:
+            entry["owner"] = None
+        else:
+            del entries[token]
+
+
+def recovery_command(token, entry):
+    session_id = identifier(entry["session_id"])
+    cwd = entry["cwd"]
+    if not Path(cwd).is_absolute() or not Path(cwd).is_dir():
+        raise ValueError(f"Session directory is unavailable: {cwd}")
+    if not (copilot_home() / "session-state" / session_id).is_dir():
+        raise ValueError(f"Saved Copilot session is unavailable: {session_id}")
+    command = [
+        "env",
+        f"COPILOT_HOME={copilot_home()}",
+        f"COPILOT_GUAKE_LAUNCH_ID={identifier(token)}",
+        str(WRAPPER),
+        "--resume",
+        session_id,
+    ]
+    return f"cd -- {shlex.quote(cwd)} && exec {shlex.join(command)}"
+
+
+def open_tab(command):
+    subprocess.run(
+        [
+            "gdbus",
+            "call",
+            "--session",
+            "--dest",
+            DBUS_INTERFACE,
+            "--object-path",
+            "/org/guake3/RemoteControl",
+            "--method",
+            f"{DBUS_INTERFACE}.execute_command",
+            command,
+        ],
+        check=True,
+        timeout=10,
+        stdout=subprocess.DEVNULL,
+    )
+
+
+def restore():
+    directory = copilot_home() / "guake-recovery"
+    directory.mkdir(mode=0o700, parents=True, exist_ok=True)
+    failed = False
+    with (directory / "restore.lock").open("a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        with locked_state() as entries:
+            tokens = sorted(entries, key=lambda token: entries[token]["opened_at"])
+        for token in tokens:
+            try:
+                with locked_state() as entries:
+                    entry = entries.get(token)
+                    if not entry or not entry.get("session_id") or running(entry):
+                        continue
+                    if any(
+                        running(other)
+                        and other.get("session_id") == entry["session_id"]
+                        for other in entries.values()
+                    ):
+                        del entries[token]
+                        continue
+                    command = recovery_command(token, entry)
+                open_tab(command)
+                deadline = time.monotonic() + 10
+                while time.monotonic() < deadline:
+                    with locked_state() as entries:
+                        if token not in entries or running(entries[token]):
+                            break
+                    time.sleep(0.05)
+                else:
+                    raise TimeoutError("The recovered Copilot launcher did not start")
+            except (OSError, ValueError, subprocess.SubprocessError) as error:
+                failed = True
+                print(
+                    f"Could not restore Copilot {entry['session_id']}: {error}",
+                    file=sys.stderr,
+                )
+    return int(failed)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    commands = parser.add_subparsers(dest="command")
+    start = commands.add_parser("start")
+    start.add_argument("pid", type=int)
+    start.add_argument("tab")
+    update = commands.add_parser("record")
+    update.add_argument("token")
+    update.add_argument("session_id")
+    update.add_argument("cwd")
+    end = commands.add_parser("finish")
+    end.add_argument("token")
+    end.add_argument("pid", type=int)
+    end.add_argument("status", type=int)
+    commands.add_parser("restore")
+    args = parser.parse_args()
+    try:
+        if args.command == "start":
+            print(begin(args.pid, args.tab))
+        elif args.command == "record":
+            record(args.token, args.session_id, args.cwd)
+        elif args.command == "finish":
+            finish(args.token, args.pid, args.status)
+        else:
+            return restore()
+    except (OSError, TypeError, ValueError) as error:
+        print(f"Guake Copilot recovery: {error}", file=sys.stderr)
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
