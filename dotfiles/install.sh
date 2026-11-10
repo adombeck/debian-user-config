@@ -44,14 +44,14 @@ for f in "$DIR"/.[!.]*; do
   fi
 
   name=$(basename "$f")
-  if [ -d "${f}" ] && { [ "$name" = ".config" ] || [ "$name" = ".var" ] || [[ "$name" == *".d" ]]; }; then
-    # For .d directories and the ".config" and ".var" directories, create
+  if [ -d "${f}" ] && { [ "$name" = ".config" ] || [ "$name" = ".var" ] || [ "$name" = ".copilot" ] || [[ "$name" == *".d" ]]; }; then
+    # For .d directories and shared configuration directories, create
     # symlinks for all files in the directory, instead of the directory itself.
     # This allows the user to still put their own config files in there without
     # committing them to to git.
     while IFS= read -u3 -r -d '' c; do
       maybe_create_symlink "$c"
-    done 3< <(find "${f}" \( -type f -o -type l \) -print0)
+    done 3< <(find "${f}" \( -type f -o -type l \) ! -path "$DIR/.copilot/settings.json.lock" -print0)
   else
     # For all other files and directories, just symlink the file or directory
     # itself.

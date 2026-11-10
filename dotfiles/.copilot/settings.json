@@ -1,0 +1,15 @@
+{
+  "renderMarkdown": true,
+  "screenReader": false,
+  "theme": "auto",
+  "showReasoning": true,
+  "allowedUrls": [
+    "https://docs.gtk.org"
+  ],
+  "experimental": true,
+  "model": "gpt-6.1-sol",
+  "contextTier": "long_context",
+  "ide.autoConnect": false,
+  "modelProviderId": "copilot",
+  "scrollbar": false
+}

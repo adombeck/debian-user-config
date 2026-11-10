@@ -13,7 +13,7 @@ DIR="$( cd "$( dirname "${BASH_SOURCE[0]}" )" && pwd )"
 # Configure guake terminal
 "$DIR/guake/install.sh"
 
-# Install Copilot CLI instructions and extensions
+# Install Copilot CLI extensions
 "$DIR/copilot/install.sh"
 
 # Install user scripts
