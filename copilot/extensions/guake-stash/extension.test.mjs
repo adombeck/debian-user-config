@@ -6,7 +6,7 @@ import { createContext, SourceTextModule, SyntheticModule } from "node:vm";
 
 const source = await readFile(new URL("./extension.mjs", import.meta.url), "utf8");
 
-async function fixture({ tracked = true, saveFails = false, queued = true, nameFails = false } = {}) {
+async function fixture({ tracked = true, saveFails = false, signalFails = false, nameFails = false } = {}) {
     const calls = [];
     const logs = [];
     let options;
@@ -23,6 +23,11 @@ async function fixture({ tracked = true, saveFails = false, queued = true, nameF
                 COPILOT_GUAKE_LAUNCH_ID: "launch-token",
             } : {},
             cwd: () => "/initial-directory",
+            ppid: 4242,
+            kill: (pid, signal) => {
+                calls.push(["signal", pid, signal]);
+                if (signalFails) throw new Error("Cannot signal Copilot");
+            },
         },
     });
     const modules = {
@@ -35,10 +40,6 @@ async function fixture({ tracked = true, saveFails = false, queued = true, nameF
                         name: { get: async () => {
                             if (nameFails) throw new Error("No name available");
                             return { name: "Login task" };
-                        } },
-                        commands: { enqueue: async (command) => {
-                            calls.push(["enqueue", command]);
-                            return { queued };
                         } },
                     },
                 };
@@ -72,7 +73,7 @@ test("stash saves exact session and working directory before requesting exit", a
         ["/recovery-helper", [
             "stash", "launch-token", "current-session", "/current-directory", "Login task",
         ], { timeout: 5000 }],
-        ["enqueue", { command: "/exit" }],
+        ["signal", 4242, "SIGTERM"],
     ]);
 });
 
@@ -89,13 +90,13 @@ test("a failed save leaves Copilot and the tab open", async () => {
     assert.match(logs[0], /Cannot save stash/);
 });
 
-test("failure to queue exit cancels automatic tab closing", async () => {
-    const { calls, logs, stash } = await fixture({ queued: false });
+test("failure to signal the owning CLI cancels automatic tab closing", async () => {
+    const { calls, logs, stash } = await fixture({ signalFails: true });
     await stash();
     assert.deepEqual(structuredClone(calls[2]), [
         "/recovery-helper", ["unstash", "launch-token"], { timeout: 5000 },
     ]);
-    assert.match(logs[0], /cannot queue \/exit/);
+    assert.match(logs[0], /Cannot signal Copilot/);
 });
 
 test("outside Guake stash explains the requirement without exiting", async () => {

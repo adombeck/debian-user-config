@@ -23,3 +23,5 @@ records, and uses the same locking and atomic writes.
 
 The host launcher closes only its own terminal shell, after resource cleanup.
 The extension does not need access to the host D-Bus or other Guake tabs.
+After saving, it sends SIGTERM to its parent CLI process to request graceful
+shutdown, rather than enqueueing `/exit`, which can remain stuck in the queue.

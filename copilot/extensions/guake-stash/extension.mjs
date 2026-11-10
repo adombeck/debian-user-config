@@ -5,6 +5,7 @@ import { joinSession } from "@github/copilot-sdk/extension";
 const execute = promisify(execFile);
 const helper = process.env.COPILOT_GUAKE_RECOVERY_HELPER;
 const token = process.env.COPILOT_GUAKE_LAUNCH_ID;
+const cliPid = process.ppid;
 let directory = process.cwd();
 
 const session = await joinSession({
@@ -26,8 +27,8 @@ const session = await joinSession({
                     "stash", token, context.sessionId, directory, context.args.trim() || name || "",
                 ], { timeout: 5000 });
                 try {
-                    const result = await session.rpc.commands.enqueue({ command: "/exit" });
-                    if (!result.queued) throw new Error("This session cannot queue /exit");
+                    // SIGTERM shuts down gracefully; queued /exit can remain pending.
+                    process.kill(cliPid, "SIGTERM");
                 } catch (error) {
                     await execute(helper, ["unstash", token], { timeout: 5000 });
                     throw error;
