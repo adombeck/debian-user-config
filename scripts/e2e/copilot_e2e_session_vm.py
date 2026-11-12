@@ -142,7 +142,13 @@ def ensure_initial_baseline(args):
             return
         ensure_base_domain(args.base_vm_name, args.shared_data_dir, args.release, missing_ok=True)
         if "initial-setup" in session_snapshot_names_or_error(args.base_vm_name):
-            return
+            snapshot = shared_snapshot_xml(args.base_vm_name, "initial-setup")
+            try:
+                snapshot_disk_path(snapshot, args.shared_data_dir)
+            except FileNotFoundError as error:
+                print(f"Ignoring stale shared initial-setup baseline: {error}", file=sys.stderr)
+            else:
+                return
         if virsh_domain_exists(args.vm_name):
             if domain_state(args.vm_name) != "shut off":
                 raise RuntimeError("unfinished session baseline is still running; refusing to replace it")
@@ -332,6 +338,8 @@ def snapshot_disk_path(snapshot, shared_dir):
         raise RuntimeError("shared snapshot domain vda does not reference a frozen disk image")
     if not inside(path, shared_dir):
         raise RuntimeError(f"shared snapshot disk is outside shared E2E storage: {path}")
+    if not os.path.lexists(path):
+        raise FileNotFoundError(f"shared snapshot disk is missing: {path}")
     if os.path.islink(path) or not os.path.isfile(path):
         raise RuntimeError(f"shared snapshot disk is missing or unsafe: {path}")
     try:

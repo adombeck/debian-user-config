@@ -114,17 +114,64 @@ class InitialBaselineTests(unittest.TestCase):
         )
         self.prefix = "scripts.e2e.copilot_e2e_session_vm."
         self.ensure = patch(self.prefix + "ensure_base_domain").start()
-        self.exists = patch(self.prefix + "virsh_domain_exists", return_value=False).start()
-        self.snapshots = patch(self.prefix + "session_snapshot_names_or_error", return_value=set()).start()
-        self.disk = patch(self.prefix + "session_vda_path", return_value=str(self.root / "missing.qcow2")).start()
-        self.state = patch(self.prefix + "domain_state", return_value="shut off").start()
+        self.exists = patch(
+            self.prefix + "virsh_domain_exists", return_value=False
+        ).start()
+        self.snapshots = patch(
+            self.prefix + "session_snapshot_names_or_error", return_value=set()
+        ).start()
+        self.disk = patch(
+            self.prefix + "session_vda_path",
+            return_value=str(self.root / "missing.qcow2"),
+        ).start()
+        self.state = patch(
+            self.prefix + "domain_state", return_value="shut off"
+        ).start()
         self.provision = patch(self.prefix + "provision_initial_baseline").start()
+        self.shared_disk = self.root / "shared.qcow2"
+        self.shared_snapshot = patch(
+            self.prefix + "shared_snapshot_xml",
+            return_value=ET.fromstring(
+                "<domainsnapshot><disks><disk name='vda' snapshot='external'/></disks>"
+                f"<domain><devices><disk><source file='{self.shared_disk}'/>"
+                "<target dev='vda'/></disk></devices></domain></domainsnapshot>"
+            ),
+        ).start()
         self.addCleanup(patch.stopall)
 
     def test_existing_shared_baseline_is_reused(self):
+        subprocess.run(
+            ["qemu-img", "create", "-f", "qcow2", str(self.shared_disk), "16M"],
+            check=True,
+            stdout=subprocess.DEVNULL,
+        )
         self.snapshots.side_effect = [set(), {"initial-setup", "authd-installed"}]
         ensure_initial_baseline(self.args)
         self.provision.assert_not_called()
+
+    def test_shared_baseline_with_missing_disk_is_provisioned_privately(self):
+        self.snapshots.side_effect = [set(), {"initial-setup"}]
+        with patch("sys.stderr", new_callable=io.StringIO) as stderr:
+            ensure_initial_baseline(self.args)
+        self.provision.assert_called_once_with(self.args)
+        self.assertIn("Ignoring stale shared initial-setup baseline", stderr.getvalue())
+        self.assertFalse(self.shared_disk.exists())
+
+    def test_invalid_shared_disk_is_not_silently_replaced(self):
+        self.shared_disk.write_text("not a qcow2 image")
+        self.snapshots.side_effect = [set(), {"initial-setup"}]
+        with self.assertRaisesRegex(RuntimeError, "must be qcow2"):
+            ensure_initial_baseline(self.args)
+        self.provision.assert_not_called()
+        self.assertEqual(self.shared_disk.read_text(), "not a qcow2 image")
+
+    def test_dangling_shared_disk_symlink_is_not_treated_as_missing(self):
+        self.shared_disk.symlink_to(self.root / "missing.qcow2")
+        self.snapshots.side_effect = [set(), {"initial-setup"}]
+        with self.assertRaisesRegex(RuntimeError, "unsafe"):
+            ensure_initial_baseline(self.args)
+        self.provision.assert_not_called()
+        self.assertTrue(self.shared_disk.is_symlink())
 
     def test_existing_private_baseline_is_reused(self):
         self.snapshots.return_value = {"initial-setup"}
