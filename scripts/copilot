@@ -1553,6 +1553,30 @@ if [[ ! -f "$OS_RELEASE_PATH" || ! -r "$OS_RELEASE_PATH" ]]; then
     exit 1
 fi
 
+# Preserve merged-/usr links so dpkg can resolve libraries to their package paths.
+SYSTEM_ROOT_BIND_ARGS=(--ro-bind /usr /usr)
+for system_path in /bin /sbin /lib /lib64; do
+    if [[ -L "$system_path" ]]; then
+        SYSTEM_ROOT_BIND_ARGS+=(--symlink "$(readlink "$system_path")" "$system_path")
+    elif [[ -d "$system_path" ]]; then
+        SYSTEM_ROOT_BIND_ARGS+=(--ro-bind "$system_path" "$system_path")
+    fi
+done
+
+# Builds need linker search paths and archive keys, not APT credentials or sources.
+BUILD_CONFIG_BIND_ARGS=()
+for build_config in \
+    /etc/ld.so.conf \
+    /etc/ld.so.conf.d \
+    /etc/dpkg/origins \
+    /etc/apt/trusted.gpg \
+    /etc/apt/trusted.gpg.d
+do
+    if [[ -e "$build_config" ]]; then
+        BUILD_CONFIG_BIND_ARGS+=(--ro-bind "$(realpath "$build_config")" "$build_config")
+    fi
+done
+
 # authd tests copy these host files into nested bubblewrap sandboxes.
 # Nested tests inherit the scoped AppArmor profile from the authd-only bwrap.
 AUTHD_TEST_EXTENDED_USERNS=false
@@ -1561,7 +1585,6 @@ AUTHD_TEST_BWRAP_BIND_ARGS=()
 AUTHD_TEST_CONFIG_BIND_ARGS=()
 AUTHD_TEST_ENV_ARGS=()
 AUTHD_TEST_CAP_ARGS=()
-AUTHD_TEST_CAP_DROP_ARGS=()
 AUTHD_TEST_GO_BIND_ARGS=()
 AUTHD_TEST_GO_TOOLCHAIN_DIR=
 AUTHD_TEST_RUST_BIND_ARGS=()
@@ -1629,7 +1652,6 @@ if [[ -f "$MOUNT_DIR/go.mod" ]] &&
         AUTHD_TEST_ENV_ARGS+=(--setenv AUTHD_TEST_CARGO_REGISTRY /opt/copilot-cargo-registry)
         SANDBOX_PATH="/opt/copilot-rust-toolchain/bin:$SANDBOX_PATH"
     fi
-    AUTHD_TEST_CAP_DROP_ARGS=(--cap-drop CAP_DAC_OVERRIDE)
     AUTHD_TEST_CONFIG_BIND_ARGS+=(
         --dir /run
         --dir /run/sshd
@@ -1677,8 +1699,10 @@ if [[ -f "$MOUNT_DIR/go.mod" ]] &&
         if [[ "${#PODMAN_BIND_ARGS[@]}" -eq 0 ]]; then
             AUTHD_TEST_BWRAP_BIND_ARGS=(--ro-bind "$PODMAN_BIN_DIR" "$PODMAN_BIN_DIR")
         fi
+        # Bootstrapping needs DAC override; the Go-test wrapper drops it.
         AUTHD_TEST_CAP_ARGS=(
             --cap-add CAP_CHOWN
+            --cap-add CAP_DAC_OVERRIDE
             --cap-add CAP_FOWNER
             --cap-add CAP_FSETID
             --cap-add CAP_SETFCAP
@@ -2098,13 +2122,9 @@ if "${BWRAP_COMMAND[@]}" \
     --cap-add CAP_SETPCAP \
     --cap-add CAP_MKNOD \
     "${AUTHD_TEST_CAP_ARGS[@]}" \
-    "${AUTHD_TEST_CAP_DROP_ARGS[@]}" \
     "${SANDBOX_ENV_ARGS[@]}" \
     \
-    --ro-bind /usr /usr \
-    --ro-bind /bin /bin \
-    --ro-bind /lib /lib \
-    --ro-bind-try /lib64 /lib64 \
+    "${SYSTEM_ROOT_BIND_ARGS[@]}" \
     --ro-bind-try /snap /snap \
     "${SHARED_CACHE_OVERLAY_PARENT_ARGS[@]}" \
     --ro-bind-try "${HOME}/.local/bin" "${HOME}/.local/bin" \
@@ -2118,6 +2138,7 @@ if "${BWRAP_COMMAND[@]}" \
     --ro-bind /etc/ssl /etc/ssl \
     --ro-bind "$OS_RELEASE_PATH" /etc/os-release \
     --ro-bind /etc/nsswitch.conf /etc/nsswitch.conf \
+    "${BUILD_CONFIG_BIND_ARGS[@]}" \
     "${AUTHD_TEST_CONFIG_BIND_ARGS[@]}" \
     --ro-bind /etc/hosts /etc/hosts \
     "${LOCALTIME_BIND_ARGS[@]}" \
