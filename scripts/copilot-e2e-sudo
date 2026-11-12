@@ -51,6 +51,21 @@ def main():
     command = arguments[0]
     if command in {"virsh", REAL_VIRSH}:
         os.execv(REAL_VIRSH, ["virsh", *arguments[1:]])
+    if (
+        len(arguments) == 6
+        and command in {"guestfish", REAL_GUESTFISH}
+        and arguments[1] == "-a"
+        and arguments[3:] == ["-i", "touch", "/etc/cloud/cloud-init.disabled"]
+        and os.environ.get("AUTHD_E2E_SESSION_ID")
+    ):
+        helper = os.environ.get("AUTHD_E2E_SESSION_VM_HELPER")
+        if not helper or not os.path.isfile(helper):
+            print("error: Copilot E2E VM hook is not mounted", file=sys.stderr)
+            return 125
+        os.execv(
+            "/usr/bin/python3",
+            ["python3", helper, "disable-cloud-init", arguments[2]],
+        )
     if command not in {"guestfish", REAL_GUESTFISH}:
         print(
             "error: the host-side E2E sudo broker only permits local virsh "

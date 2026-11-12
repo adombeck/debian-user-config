@@ -2,4 +2,21 @@
 
 set -euo pipefail
 
+if [[ -n "${AUTHD_E2E_SESSION_ID:-}" ]]; then
+    # Older runners do not export VM_NAME before their first virsh command.
+    if [[ -z "${VM_NAME:-}" ]]; then
+        for argument in "$@"; do
+            if [[ "$argument" == e2e-runner-* ]]; then
+                export VM_NAME="$argument"
+                break
+            fi
+        done
+    fi
+    if [[ -z "${AUTHD_E2E_HOOKS_DIR:-}" || ! -x "$AUTHD_E2E_HOOKS_DIR/virsh" ]]; then
+        echo "error: Copilot E2E VM hook is not mounted" >&2
+        exit 1
+    fi
+    exec "$AUTHD_E2E_HOOKS_DIR/virsh" "$@"
+fi
+
 exec /usr/bin/virsh "$@"

@@ -18,6 +18,7 @@ from unittest.mock import patch
 from scripts.e2e.copilot_e2e_session_vm import (
     copy_shared_source_markers,
     create_overlay,
+    disable_cloud_init,
     ensure_initial_baseline,
     isolate_domain,
     parse_args,
@@ -513,6 +514,264 @@ class SessionVMVirshHookTests(unittest.TestCase):
 
         self.assertEqual(status, 0)
         self.assertIn("leaving shared baseline snapshot", stderr.getvalue())
+
+    def test_legacy_domain_definition_uses_private_name_disk_and_network(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            session = root / "sessions/1234abcd"
+            artifacts = session / "noble"
+            artifacts.mkdir(parents=True)
+            disk = artifacts / "e2e-runner-noble.qcow2"
+            disk.touch()
+            xml = artifacts / "e2e-runner.xml"
+            xml.write_text(
+                "<domain><name>e2e-runner-noble</name><devices>"
+                "<disk><source file='/shared/base.qcow2'/><target dev='vda'/></disk>"
+                "<interface type='network'><source network='default'/></interface>"
+                "</devices></domain>"
+            )
+            with (
+                patch.dict(
+                    os.environ,
+                    {
+                        "AUTHD_E2E_SHARED_DATA_DIR": str(root),
+                        "AUTHD_E2E_SESSION_DATA_DIR": str(session),
+                    },
+                ),
+                patch(
+                    "scripts.e2e.copilot_e2e_session_vm.virsh_output",
+                    return_value=0,
+                ) as output,
+            ):
+                status = virsh_proxy(["define", str(xml), "--validate"])
+
+            self.assertEqual(status, 0)
+            output.assert_called_once_with(["define", str(xml), "--validate"])
+            domain = ET.parse(xml).getroot()
+            self.assertEqual(
+                domain.findtext("name"), "e2e-runner-noble-copilot-1234abcd"
+            )
+            self.assertEqual(
+                domain.find("./devices/disk/source").get("file"), str(disk)
+            )
+            self.assertEqual(domain.find("./devices/interface").get("type"), "user")
+
+    def test_legacy_definition_cannot_rewrite_shared_domain_xml(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            session = root / "sessions/1234abcd"
+            session.mkdir(parents=True)
+            xml = root / "base.xml"
+            original = "<domain><name>e2e-runner-noble</name></domain>"
+            xml.write_text(original)
+            with (
+                patch.dict(
+                    os.environ,
+                    {
+                        "AUTHD_E2E_SHARED_DATA_DIR": str(root),
+                        "AUTHD_E2E_SESSION_DATA_DIR": str(session),
+                    },
+                ),
+                patch(
+                    "scripts.e2e.copilot_e2e_session_vm.virsh_output",
+                ) as output,
+                self.assertRaisesRegex(RuntimeError, "outside assigned session"),
+            ):
+                virsh_proxy(["define", str(xml)])
+            output.assert_not_called()
+            self.assertEqual(xml.read_text(), original)
+
+    def test_cloud_init_marker_is_created_over_ssh_in_the_private_vm(self):
+        image = "/tmp/e2e/shared/sessions/1234abcd/noble/vm.qcow2"
+        prefix = "scripts.e2e.copilot_e2e_session_vm."
+        with (
+            patch(prefix + "validate_paths"),
+            patch(
+                prefix + "session_vda_path",
+                return_value=image,
+            ),
+            patch(prefix + "domain_state", return_value="shut off"),
+            patch(
+                prefix + "virsh",
+                return_value=CompletedProcess(
+                    [],
+                    0,
+                    "<domain><devices><vsock><cid address='42'/></vsock></devices></domain>",
+                    "",
+                ),
+            ) as virsh,
+            patch(
+                prefix + "run",
+                return_value=CompletedProcess([], 0, "", ""),
+            ) as ssh,
+        ):
+            disable_cloud_init(image)
+        self.assertEqual(
+            ssh.call_args.args[0][-2:],
+            [
+                "root@localhost",
+                "touch /etc/cloud/cloud-init.disabled",
+            ],
+        )
+        self.assertIn("ProxyCommand=socat - VSOCK-CONNECT:42:22", ssh.call_args.args[0])
+        self.assertEqual(
+            virsh.call_args_list[0].args, ("start", "e2e-runner-noble-copilot-1234abcd")
+        )
+        self.assertEqual(
+            virsh.call_args_list[-1].args,
+            ("shutdown", "e2e-runner-noble-copilot-1234abcd"),
+        )
+
+    def test_cloud_init_marker_cannot_change_another_sessions_image(self):
+        prefix = "scripts.e2e.copilot_e2e_session_vm."
+        with (
+            patch(prefix + "validate_paths"),
+            patch(
+                prefix + "virsh",
+            ) as virsh,
+            self.assertRaisesRegex(RuntimeError, "does not belong"),
+        ):
+            disable_cloud_init("/tmp/e2e/shared/sessions/other/noble/vm.qcow2")
+        virsh.assert_not_called()
+
+    def test_cloud_init_ssh_failure_still_shuts_down_the_private_vm(self):
+        image = "/tmp/e2e/shared/sessions/1234abcd/noble/vm.qcow2"
+        prefix = "scripts.e2e.copilot_e2e_session_vm."
+        with (
+            patch(prefix + "validate_paths"),
+            patch(
+                prefix + "session_vda_path",
+                return_value=image,
+            ),
+            patch(prefix + "domain_state", return_value="shut off"),
+            patch(
+                prefix + "virsh",
+                return_value=CompletedProcess(
+                    [],
+                    0,
+                    "<domain><devices><vsock><cid address='42'/></vsock></devices></domain>",
+                    "",
+                ),
+            ) as virsh,
+            patch(
+                prefix + "run",
+                side_effect=RuntimeError("SSH failed"),
+            ),
+            self.assertRaisesRegex(RuntimeError, "SSH failed"),
+        ):
+            disable_cloud_init(image)
+        self.assertEqual(
+            virsh.call_args_list[-1].args,
+            ("shutdown", "e2e-runner-noble-copilot-1234abcd"),
+        )
+
+    def test_cloud_init_marker_does_not_interrupt_a_running_vm(self):
+        image = "/tmp/e2e/shared/sessions/1234abcd/noble/vm.qcow2"
+        prefix = "scripts.e2e.copilot_e2e_session_vm."
+        with (
+            patch(prefix + "validate_paths"),
+            patch(
+                prefix + "session_vda_path",
+                return_value=image,
+            ),
+            patch(prefix + "domain_state", return_value="running"),
+            patch(
+                prefix + "virsh",
+            ) as virsh,
+            self.assertRaisesRegex(RuntimeError, "still in use"),
+        ):
+            disable_cloud_init(image)
+        virsh.assert_not_called()
+
+
+class LegacyVirshLauncherTests(unittest.TestCase):
+    def test_legacy_commands_use_the_mounted_session_hook(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            hook = Path(temporary) / "virsh"
+            hook.write_text('#!/bin/sh\nprintf "%s\\n" "$VM_NAME" "$@"\n')
+            hook.chmod(0o755)
+            result = self.launch(temporary)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout, "e2e-runner-noble\ndominfo\ne2e-runner-noble\n")
+
+    def test_missing_session_hook_does_not_fall_back_to_shared_vm(self):
+        result = self.launch("")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("VM hook is not mounted", result.stderr)
+
+    def test_cloud_init_write_does_not_use_the_host_sudo_broker(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            helper = Path(temporary) / "helper.py"
+            helper.write_text("import sys\nprint('\\n'.join(sys.argv[1:]))\n")
+            result = subprocess.run(
+                [
+                    str(
+                        Path(__file__).resolve().parents[1] / "scripts/copilot-e2e-sudo"
+                    ),
+                    "guestfish",
+                    "-a",
+                    "/session/vm.qcow2",
+                    "-i",
+                    "touch",
+                    "/etc/cloud/cloud-init.disabled",
+                ],
+                env={
+                    **os.environ,
+                    "AUTHD_E2E_SESSION_ID": "1234abcd",
+                    "AUTHD_E2E_SESSION_VM_HELPER": str(helper),
+                },
+                capture_output=True,
+                text=True,
+                check=False,
+                timeout=10,
+            )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout, "disable-cloud-init\n/session/vm.qcow2\n")
+
+    def test_other_guestfish_writes_are_not_intercepted(self):
+        result = subprocess.run(
+            [
+                str(Path(__file__).resolve().parents[1] / "scripts/copilot-e2e-sudo"),
+                "guestfish",
+                "-a",
+                "/session/vm.qcow2",
+                "-i",
+                "touch",
+                "/etc/passwd",
+            ],
+            env={
+                **os.environ,
+                "AUTHD_E2E_SESSION_ID": "1234abcd",
+                "COPILOT_E2E_SUDO_SOCKET": "",
+            },
+            capture_output=True,
+            text=True,
+            check=False,
+            timeout=10,
+        )
+        self.assertEqual(result.returncode, 125)
+        self.assertEqual(result.stdout, "")
+        self.assertIn("COPILOT_E2E_SUDO_SOCKET is not set", result.stderr)
+
+    @staticmethod
+    def launch(hooks):
+        return subprocess.run(
+            [
+                str(Path(__file__).resolve().parents[1] / "scripts/copilot-e2e-virsh"),
+                "dominfo",
+                "e2e-runner-noble",
+            ],
+            env={
+                **os.environ,
+                "VM_NAME": "",
+                "AUTHD_E2E_SESSION_ID": "1234abcd",
+                "AUTHD_E2E_HOOKS_DIR": hooks,
+            },
+            capture_output=True,
+            text=True,
+            check=False,
+            timeout=10,
+        )
 
 
 if __name__ == "__main__":

@@ -802,6 +802,61 @@ def session_args(vm_alias, snapshot):
     )
 
 
+def disable_cloud_init(image):
+    context = session_vm_context()
+    if context is None:
+        raise RuntimeError("VM_NAME is required to disable cloud-init")
+    args = session_args(context[1], None)
+    validate_paths(args)
+    if not inside(image, args.session_data_dir) or os.path.realpath(
+        image
+    ) != os.path.realpath(session_vda_path(args.vm_name)):
+        raise RuntimeError("cloud-init image does not belong to this session VM")
+    if domain_state(args.vm_name) != "shut off":
+        raise RuntimeError("cloud-init image is still in use")
+
+    virsh("start", args.vm_name)
+    try:
+        domain = ET.fromstring(virsh("dumpxml", args.vm_name).stdout)
+        cid = int(domain.find("./devices/vsock/cid").get("address"))
+        command = [
+            "ssh",
+            "-o",
+            f"ProxyCommand=socat - VSOCK-CONNECT:{cid}:22",
+            "-o",
+            "UserKnownHostsFile=/dev/null",
+            "-o",
+            "StrictHostKeyChecking=no",
+            "-o",
+            "LogLevel=ERROR",
+            "-o",
+            "BatchMode=yes",
+            "-o",
+            "ConnectTimeout=5",
+            "root@localhost",
+            "touch /etc/cloud/cloud-init.disabled",
+        ]
+        deadline = time.monotonic() + 120
+        while True:
+            result = run(command, check=False)
+            if result.returncode == 0:
+                break
+            if time.monotonic() >= deadline:
+                raise RuntimeError(
+                    f"could not disable cloud-init over SSH: {result.stderr.strip()}"
+                )
+            time.sleep(1)
+    finally:
+        virsh("shutdown", args.vm_name)
+        deadline = time.monotonic() + 120
+        while domain_state(args.vm_name) != "shut off":
+            if time.monotonic() >= deadline:
+                raise RuntimeError(
+                    "session VM did not shut down after disabling cloud-init"
+                )
+            time.sleep(1)
+
+
 def virsh_proxy(arguments):
     if not arguments:
         return virsh_output(arguments)
@@ -812,6 +867,23 @@ def virsh_proxy(arguments):
     session_id, vm_alias, session_vm_name = context
     command, *command_arguments = arguments
     domain_index = virsh_domain_index(command_arguments)
+    if command == "define" and domain_index is not None:
+        xml_path = Path(command_arguments[domain_index])
+        domain = ET.parse(xml_path).getroot()
+        if domain.findtext("name") in {vm_alias, session_vm_name}:
+            args = session_args(vm_alias, None)
+            validate_paths(args)
+            if xml_path.is_symlink() or not inside(xml_path, args.session_data_dir):
+                raise RuntimeError(
+                    "session domain XML is outside assigned session storage"
+                )
+            disk_path = Path(args.session_data_dir) / args.release / f"{vm_alias}.qcow2"
+            if disk_path.is_symlink() or not disk_path.is_file():
+                raise RuntimeError("session VM disk is missing or symlinked")
+            isolate_domain(domain, args, disk_path)
+            atomic_write_xml(xml_path, domain)
+        return virsh_output(arguments)
+
     if (
         domain_index is None
         or command_arguments[domain_index] not in {vm_alias, session_vm_name}
@@ -941,6 +1013,9 @@ def main():
     try:
         if len(sys.argv) > 1 and sys.argv[1] == "virsh":
             return virsh_proxy(sys.argv[2:])
+        if len(sys.argv) == 3 and sys.argv[1] == "disable-cloud-init":
+            disable_cloud_init(sys.argv[2])
+            return 0
         args = parse_args()
         if args.action == "prepare":
             prepare(args)
