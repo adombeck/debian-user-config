@@ -16,16 +16,23 @@
 # then creates ~/.local/bin/claude as a symlink to this wrapper.
 #
 # Use --shell to open the calling Bash or Zsh inside the sandbox for debugging.
+# Use --voice to give the sandbox access to host audio for /voice. It is off by
+# default because it lets anything in the sandbox use the microphone.
 #
-# Usage: claude [--shell] [claude args...]
+# Usage: claude [--voice] [--shell] [claude args...]
 
 set -euo pipefail
 
 RUN_INTERACTIVE_SHELL=false
-if [[ "${1:-}" == "--shell" ]]; then
-    RUN_INTERACTIVE_SHELL=true
+ENABLE_VOICE=false
+while true; do
+    case "${1:-}" in
+    --shell) RUN_INTERACTIVE_SHELL=true ;;
+    --voice) ENABLE_VOICE=true ;;
+    *) break ;;
+    esac
     shift
-fi
+done
 
 if [[ "$RUN_INTERACTIVE_SHELL" == true && $# -gt 0 ]]; then
     echo "error: --shell cannot be combined with Claude arguments" >&2
@@ -203,6 +210,26 @@ if [[ -n "${WAYLAND_DISPLAY:-}" ]]; then
     fi
 fi
 
+# /voice records through ALSA, but the sandbox has no sound devices. Expose only
+# the PulseAudio socket (served by pipewire-pulse) and make it ALSA's default.
+# This allows recording and playback, including capturing what other apps play.
+VOICE_ARGS=()
+if [[ "$ENABLE_VOICE" == true ]]; then
+    PULSE_SOCKET="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/pulse/native"
+    if [[ ! -S "$PULSE_SOCKET" ]]; then
+        echo "error: --voice requires a PulseAudio socket at $PULSE_SOCKET" >&2
+        exit 1
+    fi
+    SANDBOX_ASOUND_CONF="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/claude-asound.conf"
+    printf 'pcm.!default { type pulse }\nctl.!default { type pulse }\n' \
+        >"$SANDBOX_ASOUND_CONF"
+    VOICE_ARGS=(
+        --bind "$PULSE_SOCKET" /tmp/claude-runtime/pulse
+        --setenv PULSE_SERVER unix:/tmp/claude-runtime/pulse
+        --ro-bind "$SANDBOX_ASOUND_CONF" /etc/asound.conf
+    )
+fi
+
 # Interactive shells need the caller's terminal session for job control.
 SESSION_ARGS=(--new-session)
 SANDBOX_CMD=("$CLAUDE_BIN" "$@")
@@ -248,6 +275,7 @@ exec bwrap \
     --bind "$CLAUDE_JSON" "$CLAUDE_JSON" \
     "${SIGNING_ARGS[@]}" \
     "${WAYLAND_ARGS[@]}" \
+    "${VOICE_ARGS[@]}" \
     \
     --setenv HOME "$HOME" \
     --setenv CLAUDE_CONFIG_DIR "$CLAUDE_CONFIG_DIR" \
