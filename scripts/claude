@@ -16,23 +16,16 @@
 # then creates ~/.local/bin/claude as a symlink to this wrapper.
 #
 # Use --shell to open the calling Bash or Zsh inside the sandbox for debugging.
-# Use --voice to give the sandbox access to host audio for /voice. It is off by
-# default because it lets anything in the sandbox use the microphone.
 #
-# Usage: claude [--voice] [--shell] [claude args...]
+# Usage: claude [--shell] [claude args...]
 
 set -euo pipefail
 
 RUN_INTERACTIVE_SHELL=false
-ENABLE_VOICE=false
-while true; do
-    case "${1:-}" in
-    --shell) RUN_INTERACTIVE_SHELL=true ;;
-    --voice) ENABLE_VOICE=true ;;
-    *) break ;;
-    esac
+if [[ "${1:-}" == "--shell" ]]; then
+    RUN_INTERACTIVE_SHELL=true
     shift
-done
+fi
 
 if [[ "$RUN_INTERACTIVE_SHELL" == true && $# -gt 0 ]]; then
     echo "error: --shell cannot be combined with Claude arguments" >&2
@@ -214,12 +207,8 @@ fi
 # the PulseAudio socket (served by pipewire-pulse) and make it ALSA's default.
 # This allows recording and playback, including capturing what other apps play.
 VOICE_ARGS=()
-if [[ "$ENABLE_VOICE" == true ]]; then
-    PULSE_SOCKET="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/pulse/native"
-    if [[ ! -S "$PULSE_SOCKET" ]]; then
-        echo "error: --voice requires a PulseAudio socket at $PULSE_SOCKET" >&2
-        exit 1
-    fi
+PULSE_SOCKET="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/pulse/native"
+if [[ -S "$PULSE_SOCKET" ]]; then
     SANDBOX_ASOUND_CONF="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/claude-asound.conf"
     printf 'pcm.!default { type pulse }\nctl.!default { type pulse }\n' \
         >"$SANDBOX_ASOUND_CONF"
@@ -228,6 +217,8 @@ if [[ "$ENABLE_VOICE" == true ]]; then
         --setenv PULSE_SERVER unix:/tmp/claude-runtime/pulse
         --ro-bind "$SANDBOX_ASOUND_CONF" /etc/asound.conf
     )
+else
+    echo "claude: voice disabled (missing $PULSE_SOCKET)" >&2
 fi
 
 # Interactive shells need the caller's terminal session for job control.
