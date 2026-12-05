@@ -151,6 +151,22 @@ if [[ -S "$TPM_AGENT_SOCK" && -f "$TPM_SIGNING_PUB" ]]; then
     [[ -f "$TPM_ALLOWED_SIGNERS" ]] &&
         SIGNING_ARGS+=(--ro-bind "$TPM_ALLOWED_SIGNERS" "$TPM_ALLOWED_SIGNERS")
 
+    # Commit under Claude's own identity if one is configured on this machine
+    # (a git config file with user.name and user.email). Passed like the signing
+    # config above, so it also overrides per-repository settings.
+    TPM_IDENTITY="${HOME}/.config/claude-ssh/identity"
+    if [[ -f "$TPM_IDENTITY" ]]; then
+        CLAUDE_GIT_NAME="$(git config -f "$TPM_IDENTITY" user.name)"
+        CLAUDE_GIT_EMAIL="$(git config -f "$TPM_IDENTITY" user.email)"
+        SIGNING_ARGS+=(
+            --setenv GIT_CONFIG_COUNT 6
+            --setenv GIT_CONFIG_KEY_4 user.name
+            --setenv GIT_CONFIG_VALUE_4 "$CLAUDE_GIT_NAME"
+            --setenv GIT_CONFIG_KEY_5 user.email
+            --setenv GIT_CONFIG_VALUE_5 "$CLAUDE_GIT_EMAIL"
+        )
+    fi
+
     # The user's ~/.ssh/config pins IdentityFile/IdentityAgent per host, which
     # overrides SSH_AUTH_SOCK and points at keys/sockets that don't exist in the
     # sandbox. Bind a filtered copy over it: keep the Host/Hostname/Port aliases,
