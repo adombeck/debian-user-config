@@ -1,0 +1,25 @@
+#!/bin/sh
+# Load the YubiKey PIV key into ssh-agent on demand, with a graphical PIN prompt.
+# Called from "Match ... exec" in ~/.ssh/config.
+lib=/usr/lib/x86_64-linux-gnu/libykcs11.so
+# optional argument: name of the public key in ~/.ssh that the caller needs
+pub="$HOME/.ssh/${1:-id_yubikey_p384.pub}"
+askpass="$HOME/.local/bin/yk-askpass"
+export SSH_AUTH_SOCK="$XDG_RUNTIME_DIR/openssh_agent"
+
+# no public key yet: nothing to load
+[ -s "$pub" ] || exit 0
+# already usable: nothing to do
+ssh-add -T "$pub" >/dev/null 2>&1 && exit 0
+# no YubiKey plugged in: don't prompt
+lsusb -d 1050: >/dev/null 2>&1 || exit 0
+if [ ! -x "$askpass" ]; then
+    echo "yk-load: $askpass missing or not executable" >&2
+    exit 0
+fi
+
+ssh-add -e "$lib" >/dev/null 2>&1    # clear a stale entry, e.g. after replugging
+SSH_ASKPASS="$askpass" SSH_ASKPASS_REQUIRE=force \
+    ssh-add -s "$lib" </dev/null >/dev/null 2>&1 ||
+    echo "yk-load: loading failed, check 'ykman piv info' for remaining PIN tries" >&2
+exit 0

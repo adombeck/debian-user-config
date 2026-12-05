@@ -1,0 +1,14 @@
+#!/bin/sh
+# SSH_ASKPASS helper: ask for the YubiKey PIV PIN with a GNOME Shell dialog.
+# The PIN is not offered for saving in the keyring.
+reply=$(printf '%s\n' \
+    'SETTITLE YubiKey' \
+    'SETDESC Enter the PIV PIN to unlock your SSH key' \
+    'SETPROMPT PIN' \
+    'GETPIN' \
+    'BYE' | pinentry-gnome3 2>/dev/null)
+# no "D" line means cancelled, failed or empty
+pin=$(printf '%s\n' "$reply" | sed -n 's/^D //p')
+[ -n "$pin" ] || exit 1
+# undo the protocol's escaping of "%"
+printf '%s\n' "$pin" | sed 's/%25/%/g'
