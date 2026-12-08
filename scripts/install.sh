@@ -27,3 +27,11 @@ if command -v systemctl >/dev/null && systemctl --user show-environment >/dev/nu
     systemctl --user daemon-reload
     systemctl --user enable --now ssh-tpm-agent-claude.socket
 fi
+
+# The user's own TPM-bound keys (see "SSH with the TPM" in dotfiles/README.md).
+if [[ -x /usr/bin/ssh-tpm-agent ]] \
+    && command -v systemctl >/dev/null && systemctl --user show-environment >/dev/null 2>&1 \
+    && [[ -e "$HOME/.config/systemd/user/ssh-tpm-agent.socket" ]]; then
+    systemctl --user daemon-reload
+    systemctl --user enable --now ssh-tpm-agent.socket
+fi

@@ -1,0 +1,10 @@
+[Unit]
+Description=SSH TPM agent socket
+
+[Socket]
+ListenStream=%t/ssh-tpm-agent.sock
+SocketMode=0600
+Service=ssh-tpm-agent.service
+
+[Install]
+WantedBy=sockets.target
