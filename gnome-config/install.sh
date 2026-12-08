@@ -31,6 +31,16 @@ for device in $(dconf list "$gsconnect_devices"); do
         "['clipboardPush', 'clipboardPull', 'sms', 'ring', 'mount', 'commands', 'share', 'photo', 'keyboard']"
 done
 
+# With GJS 1.88, GSConnect can't read or set the clipboard: the last two
+# arguments of its D-Bus handler arrive swapped, so every request fails.
+# Log out and back in to load the patched file.
+gsconnect_clipboard=/usr/share/gnome-shell/extensions/gsconnect@andyholmes.github.io/shell/clipboard.js
+gjs_version=$(dpkg-query -W -f='${Version}' gjs 2>/dev/null || true)
+if [[ $gjs_version == 1.88.* && -f $gsconnect_clipboard ]]; then
+    sudo sed -i 's/_onHandleMethodCall(iface, name, parameters, invocation)/_onHandleMethodCall(iface, name, invocation, parameters)/' \
+        "$gsconnect_clipboard"
+fi
+
 # Enable udisks TCRYPT support
 sudo touch /etc/udisks2/tcrypt.conf
 
