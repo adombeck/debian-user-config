@@ -5,10 +5,14 @@ set -eu
 DIR="$( cd "$( dirname "${BASH_SOURCE[0]}" )" && pwd )"
 
 # Install gnome-shell extensions
-if [ ! -e "${DIR}/extensions/gnome-clipboard-history/bundle.zip" ]; then
-    make -C "${DIR}/extensions/gnome-clipboard-history" bundle
-fi
-gnome-extensions install --force "${DIR}/extensions/gnome-clipboard-history/bundle.zip"
+# Fetch the release matching the running GNOME Shell, because old releases
+# don't load on newer shells.
+shell_version=$(gnome-shell --version | grep -oE '[0-9]+' | head -n1)
+clipboard_zip=$(mktemp --suffix=.zip)
+curl -fsSL -o "$clipboard_zip" \
+    "https://extensions.gnome.org/download-extension/clipboard-history@alexsaveau.dev.shell-extension.zip?shell_version=${shell_version}"
+gnome-extensions install --force "$clipboard_zip"
+rm "$clipboard_zip"
 
 (cd "${DIR}/extensions/activate-window-by-title" && zip -q /tmp/activate-window-by-title.zip extension.js metadata.json LICENSE)
 gnome-extensions install --force /tmp/activate-window-by-title.zip
