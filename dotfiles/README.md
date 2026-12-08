@@ -29,25 +29,10 @@ usable here (https://words.filippo.io/nsa-advisory/). Setup on a new machine:
 
        ssh-tpm-keygen -t ecdsa -b 384 -N "" -C "$USER@$(hostname) tpm" -f ~/.ssh/id_ecdsa_p384
 
-5. Create separate keys for the Claude sandbox, so that it can't use your key and
-   its keys can be revoked on their own:
-
-       mkdir -p -m 700 ~/.config/claude-ssh
-       for use in signing auth; do
-           ssh-tpm-keygen -t ecdsa -b 384 -N "" -C "claude $use $(hostname)" \
-               -f ~/.config/claude-ssh/id_ecdsa_claude_$use
-       done
-
-   `scripts/claude` only signs in repositories whose `user.email` matches the one
-   in `~/.config/claude-ssh/identity`:
-
-       git config -f ~/.config/claude-ssh/identity user.email you@example.com
-
-6. Register the public keys (`~/.ssh/id_ecdsa_p384.pub` and the Claude ones) with
-   GitHub, Launchpad and servers, as authentication and/or signing keys. Add the
-   signing keys to your allowed signers file. Keep the old entries there, so that
-   old commits still verify.
-7. Point SSH and git at the new key. In `~/.ssh/config`, at the top:
+5. Register `~/.ssh/id_ecdsa_p384.pub` with GitHub, Launchpad and servers, as
+   an authentication and/or signing key. Add it to your allowed signers file.
+   Keep the old entries there, so that old commits still verify.
+6. Point SSH and git at the new key. In `~/.ssh/config`, at the top:
 
        IdentityAgent ${XDG_RUNTIME_DIR}/ssh-tpm-agent.sock
        IdentityFile ~/.ssh/id_ecdsa_p384.pub
@@ -60,7 +45,7 @@ usable here (https://words.filippo.io/nsa-advisory/). Setup on a new machine:
 
        git config --global user.signingkey ~/.ssh/id_ecdsa_p384.pub
 
-8. Once `ssh -T git@github.com` and a signed commit work, remove the old keys from
+7. Once `ssh -T git@github.com` and a signed commit work, remove the old keys from
    GitHub, Launchpad and servers' `authorized_keys`, then delete them locally.
 
 ## SSH with a YubiKey
