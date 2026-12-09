@@ -48,6 +48,21 @@ usable here (https://words.filippo.io/nsa-advisory/). Setup on a new machine:
 7. Once `ssh -T git@github.com` and a signed commit work, remove the old keys from
    GitHub, Launchpad and servers' `authorized_keys`, then delete them locally.
 
+### Sandboxed Claude and Copilot
+
+Both wrappers in `scripts/` can sign commits with your key. They get your SSH
+agent and the public key named by `user.signingkey`, which also lets them log in
+over SSH as you.
+
+The `copilot` wrapper does this by default. For the `claude` wrapper, enable it
+on each machine where you want it:
+
+    mkdir -p ~/.config/claude-sandbox
+    touch ~/.config/claude-sandbox/use-host-ssh-agent
+
+Without that file, `claude` uses separate keys from `~/.config/claude-ssh`. See
+the comments in `scripts/claude`.
+
 ## SSH with a YubiKey
 
 The PIV key in slot 9A is loaded into OpenSSH's agent on first use, with a

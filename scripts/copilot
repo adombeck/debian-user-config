@@ -49,7 +49,9 @@
 # keyring, and credential-agent sockets are not exposed.
 #
 # A dedicated SSH agent socket, or the host's current SSH_AUTH_SOCK when no
-# dedicated socket exists, may be forwarded. Private keys are never mounted.
+# dedicated socket exists, may be forwarded. The public key named by git's
+# user.signingkey is mounted so that commits can be signed with the forwarded
+# agent. Private keys are never mounted.
 #
 # Use --shell to open the calling Bash or Zsh inside the sandbox for debugging.
 #
@@ -1442,6 +1444,13 @@ if [[ -n "$SSH_AGENT_SOCKET" ]]; then
     fi
     SSH_AGENT_BIND_ARGS=(--bind "$SSH_AGENT_SOCKET" /tmp/copilot-runtime/ssh-agent)
     SSH_AGENT_ENABLED=true
+
+    # SSH commit signing needs the public key file named by user.signingkey.
+    # Only a .pub file is mounted, so this never exposes a private key.
+    SIGNING_PUB="$(git config --global --includes --path user.signingkey || true)"
+    if [[ "$SIGNING_PUB" == /*.pub && -f "$SIGNING_PUB" ]]; then
+        SSH_AGENT_BIND_ARGS+=(--ro-bind "$SIGNING_PUB" "$SIGNING_PUB")
+    fi
 fi
 
 # Expose SSH host keys without exposing the rest of ~/.ssh. OpenSSH uses the

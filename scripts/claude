@@ -131,7 +131,13 @@ mkdir -p "$CLAUDE_CONFIG_DIR"
 touch "$CLAUDE_JSON"
 
 # Let Claude sign commits and authenticate over SSH (git push, ssh) without
-# interaction, using TPM-bound keys served by a dedicated ssh-tpm-agent
+# interaction. Which keys it gets is chosen per machine.
+#
+# If ~/.config/claude-sandbox/use-host-ssh-agent exists, Claude gets the host's
+# SSH agent (SSH_AUTH_SOCK) and the public key named by git's user.signingkey,
+# so it can sign and log in as the user.
+#
+# Otherwise it uses its own TPM-bound keys, served by a dedicated ssh-tpm-agent
 # instance that only loads the keys in ~/.config/claude-ssh (a signing key and
 # an auth key). Only the agent socket and the signing public key are exposed;
 # the private keys never leave the TPM and the user's own keys in ~/.ssh are
@@ -149,7 +155,21 @@ TPM_AGENT_SOCK="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/ssh-tpm-agent-claude.sock
 TPM_SIGNING_PUB="${HOME}/.config/claude-ssh/id_ecdsa_claude_signing.pub"
 TPM_ALLOWED_SIGNERS="${HOME}/.config/git/allowed_signers"
 SIGNING_ARGS=()
-if [[ -S "$TPM_AGENT_SOCK" && -f "$TPM_SIGNING_PUB" ]]; then
+if [[ -e "${HOME}/.config/claude-sandbox/use-host-ssh-agent" ]]; then
+    if [[ -S "${SSH_AUTH_SOCK:-}" ]]; then
+        SIGNING_ARGS=(
+            --bind "$SSH_AUTH_SOCK" "$SSH_AUTH_SOCK"
+            --setenv SSH_AUTH_SOCK "$SSH_AUTH_SOCK"
+        )
+        # Only a .pub file is mounted, so this never exposes a private key.
+        SIGNING_PUB="$(git config --global --includes --path user.signingkey || true)"
+        if [[ "$SIGNING_PUB" == /*.pub && -f "$SIGNING_PUB" ]]; then
+            SIGNING_ARGS+=(--ro-bind "$SIGNING_PUB" "$SIGNING_PUB")
+        fi
+    else
+        echo "claude: ssh/signing disabled (SSH_AUTH_SOCK is not a socket)" >&2
+    fi
+elif [[ -S "$TPM_AGENT_SOCK" && -f "$TPM_SIGNING_PUB" ]]; then
     SIGNING_ARGS=(
         --bind "$TPM_AGENT_SOCK" "$TPM_AGENT_SOCK"
         --setenv SSH_AUTH_SOCK "$TPM_AGENT_SOCK"
@@ -254,6 +274,10 @@ else
     warn "voice disabled (missing $PULSE_SOCKET)"
 fi
 
+# ssh and ssh-keygen fail without a passwd entry for the current user. Add it,
+# since it may come from an NSS source (e.g. authd) the sandbox can't reach.
+exec 9< <({ cat /etc/passwd; getent passwd "$(id -u)"; } | awk '!seen[$0]++')
+
 # Interactive shells need the caller's terminal session for job control.
 SESSION_ARGS=(--new-session)
 SANDBOX_CMD=("$CLAUDE_BIN" "$@")
@@ -290,7 +314,7 @@ exec bwrap \
     --ro-bind /etc/ssl /etc/ssl \
     --ro-bind /etc/nsswitch.conf /etc/nsswitch.conf \
     --ro-bind /etc/hosts /etc/hosts \
-    --ro-bind /etc/passwd /etc/passwd \
+    --perms 0644 --ro-bind-data 9 /etc/passwd \
     --ro-bind /etc/group /etc/group \
     --ro-bind "$CLAUDE_BIN" "$CLAUDE_BIN" \
     \
