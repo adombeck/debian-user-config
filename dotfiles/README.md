@@ -98,22 +98,36 @@ confirmation for frequent operations such as git signing.
 1. `sudo apt install gnupg scdaemon yubikey-manager devscripts dput-ng`
    (Ubuntu ships `dput-ng`; installing the classic `dput` would remove it and `ubuntu-dev-tools`.)
 2. Check that GnuPG sees the YubiKey: `gpg --card-status`
-3. Generate the signing key on the card, so that it can't be copied off it.
+3. Make gpg-agent use the GNOME PIN dialog (a TTY pinentry can't prompt when
+   gpg is started from scripts or tools), in `~/.gnupg/gpg-agent.conf`:
+
+       pinentry-program /usr/bin/pinentry-gnome3
+
+   then `gpgconf --reload gpg-agent`.
+4. Generate the signing key on the card, so that it can't be copied off it.
    There is no backup: if the YubiKey is lost, register a new key with Launchpad.
+   Do this while the PINs are still the defaults (user `123456`, admin
+   `12345678`), and change them afterwards:
 
        gpg --card-edit
        gpg/card> admin
-       gpg/card> key-attr      # RSA 4096 for the signature key is safe for Launchpad
+       gpg/card> key-attr      # RSA 4096 for each of the three keys is safe for Launchpad
        gpg/card> generate      # say "n" to an off-card backup of the encryption key
+       gpg/card> passwd        # change the user PIN (1) and the admin PIN (3), one at a time
 
-   Set the user PIN and admin PIN from the same menu (`passwd`), as the
-   defaults are `123456` and `12345678`.
-4. Require a touch for each signature (`on`; `cached` lets one touch cover
-   15 seconds, which is handy for signing several files in a row):
+   Answer the name, email and comment prompts one at a time; the email must be
+   verified on your Launchpad account. Each PIN dialog says which PIN it wants.
+   A wrong entry costs one of three tries, and the admin PIN can unblock the
+   user PIN (`passwd`, option 2). If both are blocked, `ykman openpgp reset`
+   wipes the OpenPGP applet (not PIV or FIDO2) and restores the defaults.
+5. Require a touch for each signature. Either of these works; the first needs no
+   TTY:
 
+       gpg --card-edit      # admin, then: uif 1 on
        ykman openpgp keys set-touch sig on
 
-5. Register the key with Launchpad: take the fingerprint from
+   `gpg --card-status` should then show `UIF setting ... Sign=on`.
+6. Register the key with Launchpad: take the fingerprint from
    `gpg --list-secret-keys --keyid-format long`, then
 
        gpg --keyserver keyserver.ubuntu.com --send-keys <FINGERPRINT>
@@ -122,11 +136,11 @@ confirmation for frequent operations such as git signing.
    Paste the fingerprint at https://launchpad.net/~/+editpgpkeys. Launchpad
    emails an encrypted message; decrypt it with `gpg -d` (touch the key if it
    asks) and open the link in it.
-6. Tell devscripts which key to sign with, in `~/.devscripts`:
+7. Tell devscripts which key to sign with, in `~/.devscripts`:
 
        DEBSIGN_KEYID=<FINGERPRINT>
 
    Then `debsign` and `dpkg-buildpackage -S` ask for the PIN and blink the
    YubiKey: touch it to sign. Upload with `dput ppa:<user>/<ppa> <package>_source.changes`.
 
-To check the policy: `ykman openpgp info` shows "Touch policy" for the signature key.
+To check the policy: `gpg --card-status` shows `UIF setting`, or `ykman openpgp info` shows "Touch policy".
