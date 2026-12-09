@@ -86,3 +86,46 @@ GNOME PIN dialog. Setup on a new machine:
 6. Save the public key, then add it to GitHub:
 
        ssh-keygen -D /usr/lib/x86_64-linux-gnu/libykcs11.so | grep 'PIV Authentication' > ~/.ssh/id_yubikey_p384.pub
+
+## Launchpad uploads with a YubiKey (touch required)
+
+Launchpad does not authenticate package uploads (`dput`) with SSH keys: it only
+checks the OpenPGP signature on the `.changes`/`.dsc` files. The signing key
+therefore lives on the YubiKey's OpenPGP applet, with a touch required for every
+signature. This is separate from the TPM key above, which is used without any
+confirmation for frequent operations such as git signing.
+
+1. `sudo apt install gnupg scdaemon yubikey-manager devscripts dput`
+2. Check that GnuPG sees the YubiKey: `gpg --card-status`
+3. Generate the signing key on the card, so that it can't be copied off it.
+   There is no backup: if the YubiKey is lost, register a new key with Launchpad.
+
+       gpg --card-edit
+       gpg/card> admin
+       gpg/card> key-attr      # RSA 4096 for the signature key is safe for Launchpad
+       gpg/card> generate      # say "n" to an off-card backup of the encryption key
+
+   Set the user PIN and admin PIN from the same menu (`passwd`), as the
+   defaults are `123456` and `12345678`.
+4. Require a touch for each signature (`on`; `cached` lets one touch cover
+   15 seconds, which is handy for signing several files in a row):
+
+       ykman openpgp keys set-touch sig on
+
+5. Register the key with Launchpad: take the fingerprint from
+   `gpg --list-secret-keys --keyid-format long`, then
+
+       gpg --keyserver keyserver.ubuntu.com --send-keys <FINGERPRINT>
+       gpg --fingerprint <FINGERPRINT>
+
+   Paste the fingerprint at https://launchpad.net/~/+editpgpkeys. Launchpad
+   emails an encrypted message; decrypt it with `gpg -d` (touch the key if it
+   asks) and open the link in it.
+6. Tell devscripts which key to sign with, in `~/.devscripts`:
+
+       DEBSIGN_KEYID=<FINGERPRINT>
+
+   Then `debsign` and `dpkg-buildpackage -S` ask for the PIN and blink the
+   YubiKey: touch it to sign. Upload with `dput ppa:<user>/<ppa> <package>_source.changes`.
+
+To check the policy: `ykman openpgp info` shows "Touch policy" for the signature key.
