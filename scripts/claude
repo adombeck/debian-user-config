@@ -15,11 +15,20 @@
 # The first command preserves the original Claude executable; the installer
 # then creates ~/.local/bin/claude as a symlink to this wrapper.
 #
+# /voice additionally needs ALSA's PulseAudio plugin on the host:
+#   sudo apt install libasound2-plugins
+#
 # Use --shell to open the calling Bash or Zsh inside the sandbox for debugging.
 #
 # Usage: claude [--shell] [claude args...]
 
 set -euo pipefail
+
+WARNED=false
+warn() {
+    echo "claude: $*" >&2
+    WARNED=true
+}
 
 RUN_INTERACTIVE_SHELL=false
 if [[ "${1:-}" == "--shell" ]]; then
@@ -189,8 +198,8 @@ if [[ -S "$TPM_AGENT_SOCK" && -f "$TPM_SIGNING_PUB" ]]; then
     # ssh-keygen -Y sign needs the public key file for the signing key.
     SIGNING_ARGS+=(--ro-bind "$TPM_SIGNING_PUB" "$TPM_SIGNING_PUB")
 else
-    echo "claude: ssh/signing disabled (missing $TPM_AGENT_SOCK or $TPM_SIGNING_PUB;" \
-        "try: systemctl --user enable --now ssh-tpm-agent-claude.socket)" >&2
+    warn "ssh/signing disabled (missing $TPM_AGENT_SOCK or $TPM_SIGNING_PUB;" \
+        "try: systemctl --user enable --now ssh-tpm-agent-claude.socket)"
 fi
 
 # gh keeps its tokens in the keyring, which the sandbox can't reach, so hand it
@@ -202,7 +211,7 @@ if command -v gh >/dev/null 2>&1; then
         export GH_TOKEN
     else
         unset GH_TOKEN
-        echo "claude: gh not authenticated on host; gh will be unauthenticated in the sandbox" >&2
+        warn "gh not authenticated on host; gh will be unauthenticated in the sandbox"
     fi
 fi
 
@@ -230,7 +239,9 @@ fi
 # This allows recording and playback, including capturing what other apps play.
 VOICE_ARGS=()
 PULSE_SOCKET="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/pulse/native"
-if [[ -S "$PULSE_SOCKET" ]]; then
+if ! compgen -G '/usr/lib/*/alsa-lib/libasound_module_pcm_pulse.so' >/dev/null; then
+    warn "voice disabled (try: sudo apt install libasound2-plugins)"
+elif [[ -S "$PULSE_SOCKET" ]]; then
     SANDBOX_ASOUND_CONF="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/claude-asound.conf"
     printf 'pcm.!default { type pulse }\nctl.!default { type pulse }\n' \
         >"$SANDBOX_ASOUND_CONF"
@@ -240,7 +251,7 @@ if [[ -S "$PULSE_SOCKET" ]]; then
         --ro-bind "$SANDBOX_ASOUND_CONF" /etc/asound.conf
     )
 else
-    echo "claude: voice disabled (missing $PULSE_SOCKET)" >&2
+    warn "voice disabled (missing $PULSE_SOCKET)"
 fi
 
 # Interactive shells need the caller's terminal session for job control.
@@ -249,6 +260,11 @@ SANDBOX_CMD=("$CLAUDE_BIN" "$@")
 if [[ "$RUN_INTERACTIVE_SHELL" == true ]]; then
     SESSION_ARGS=()
     SANDBOX_CMD=("$INTERACTIVE_SHELL_PATH" -i)
+fi
+
+# Claude Code clears the screen on startup, so give warnings a chance to be read.
+if [[ "$WARNED" == true && -t 0 && -t 2 ]]; then
+    read -r -p "Press Enter to continue (Ctrl+C to abort) "
 fi
 
 exec bwrap \
