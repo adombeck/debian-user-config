@@ -1,0 +1,10 @@
+abi <abi/4.0>,
+
+# Create the child policy namespace. Its policies cannot replace the outer
+# profile. The service stacks this namespace onto the outer profile.
+#
+# Keep this in its own file: when AppArmor loads a file from its cache at boot,
+# it puts every profile in that file into this namespace, so the outer profile
+# would be missing from the root namespace.
+profile ":copilot-lxd:bootstrap" {
+}

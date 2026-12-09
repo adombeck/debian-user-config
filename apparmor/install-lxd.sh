@@ -7,7 +7,8 @@ if [[ "$(id -u)" != 0 || "$(awk '/^NoNewPrivs:/ {print $2}' /proc/self/status)" 
 fi
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-install -o root -g root -m 644 "$SCRIPT_DIR/debian-user-config-copilot-lxd" \
-    /etc/apparmor.d/debian-user-config-copilot-lxd
-apparmor_parser -r /etc/apparmor.d/debian-user-config-copilot-lxd
+for policy in debian-user-config-copilot-lxd debian-user-config-copilot-lxd-namespace; do
+    install -o root -g root -m 644 "$SCRIPT_DIR/$policy" "/etc/apparmor.d/$policy"
+    apparmor_parser -r "/etc/apparmor.d/$policy"
+done
 echo "Installed the AppArmor policy for Copilot's rootless private LXD."
