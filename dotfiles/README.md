@@ -95,7 +95,8 @@ therefore lives on the YubiKey's OpenPGP applet, with a touch required for every
 signature. This is separate from the TPM key above, which is used without any
 confirmation for frequent operations such as git signing.
 
-1. `sudo apt install gnupg scdaemon yubikey-manager devscripts dput`
+1. `sudo apt install gnupg scdaemon yubikey-manager devscripts dput-ng`
+   (Ubuntu ships `dput-ng`; installing the classic `dput` would remove it and `ubuntu-dev-tools`.)
 2. Check that GnuPG sees the YubiKey: `gpg --card-status`
 3. Generate the signing key on the card, so that it can't be copied off it.
    There is no backup: if the YubiKey is lost, register a new key with Launchpad.
