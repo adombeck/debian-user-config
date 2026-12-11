@@ -22,4 +22,4 @@ ln -sfn "$DIR/../copilot/extensions/guake-recovery" "$HOME/.copilot/extensions/g
 gsettings set guake.general startup-script "$HOME/.local/bin/guake-copilot-recovery"
 
 echo "Adding keybinding to toggle Guake via F10"
-set-gnome-keybinding.py "Toggle Guake" "guake --toggle" "F10"
+"$DIR/../gnome-config/set-gnome-keybinding.py" "Toggle Guake" "guake --toggle" "F10"

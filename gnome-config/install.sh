@@ -34,9 +34,13 @@ sudo udevadm trigger
 # Keyboard shortcuts for the Dell monitor scripts. This
 # has to come after loading the GNOME config, which can replace the list of
 # custom shortcuts.
-set-gnome-keybinding.py "Toggle PIP" "toggle-pip" "<Super><Control>p"
-set-gnome-keybinding.py "USB to left laptop" "switch-usb left" "<Control><Super>Left"
-set-gnome-keybinding.py "USB to right laptop" "switch-usb right" "<Control><Super>Right"
+"$DIR/set-gnome-keybinding.py" "Toggle PIP" "toggle-pip" "<Super><Control>p"
+"$DIR/set-gnome-keybinding.py" "USB to left laptop" "switch-usb left" "<Control><Super>Left"
+"$DIR/set-gnome-keybinding.py" "USB to right laptop" "switch-usb right" "<Control><Super>Right"
+
+# Other keyboard shortcuts
+"$DIR/set-gnome-keybinding.py" "Magic Shortcut" "magic-shortcut" "<Shift><Control>q"
+"$DIR/set-gnome-keybinding.py" "Toggle Sound Output Device" "toggle-sound-output" "<Shift><Control>o"
 
 # Put clipboard push and pull at the top of the GSConnect device menus.
 # Device IDs differ between machines, so this can't be part of gnome.dconf.
