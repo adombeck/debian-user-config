@@ -26,7 +26,12 @@ rm /tmp/pip-layout.zip
 # Load the GNOME config
 dconf load /org/gnome/ < "$DIR/gnome.dconf"
 
-# Keyboard shortcuts for the Dell monitor scripts of ubuntu-system-config. This
+# The Dell monitor scripts control the monitor with ddcutil. Its udev rules give
+# the logged in user access to the monitor.
+sudo apt-get install -y ddcutil
+sudo udevadm trigger
+
+# Keyboard shortcuts for the Dell monitor scripts. This
 # has to come after loading the GNOME config, which can replace the list of
 # custom shortcuts.
 set-gnome-keybinding.py "Toggle PIP" "toggle-pip" "<Super><Control>p"

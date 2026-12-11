@@ -1,0 +1,72 @@
+# shellcheck shell=bash
+# Shared by the scripts which control the Dell U2722DE via DDC/CI.
+
+# The monitor's video inputs
+# shellcheck disable=SC2034 # used by the scripts which source this file
+USB_C=0x1b
+# shellcheck disable=SC2034
+HDMI=0x11
+
+# Shared by all my scripts which display notifications, so that they replace
+# each other's notifications.
+NOTIFICATION_ID_FILE="/run/user/$(id -u)/notification-id"
+
+notify() {
+  local id=0
+  if [ -s "$NOTIFICATION_ID_FILE" ]; then
+    id="$(< "$NOTIFICATION_ID_FILE")"
+  fi
+  # A failing notification must not keep the monitor from being controlled
+  notify-send --transient --print-id --replace-id="$id" "$@" > "$NOTIFICATION_ID_FILE" || true
+}
+
+monitor() {
+  ddcutil --model 'DELL U2722DE' "$@"
+}
+
+# Print the low byte of a VCP value, e.g. 0x21
+get() {
+  local output value
+  output="$(monitor --terse getvcp "$1")" || { echo >&2 "$output"; return 1; }
+  # ddcutil can print warnings to stdout, so only look at the VCP line
+  value="$(awk '$1 == "VCP" { print $NF }' <<< "$output")"
+  if [[ "$value" != x* ]]; then
+    echo >&2 "Could not read VCP $1: $output"
+    return 1
+  fi
+  echo "0$value"
+}
+
+set_value() {
+  local output
+  # The monitor is busy while it changes the layout, so reading the value back
+  # fails now and then.
+  output="$(monitor setvcp "$@" --noverify)" || { echo >&2 "$output"; return 1; }
+}
+
+# Print the monitor input which this laptop is connected to
+own_input() {
+  local connector
+  for connector in /sys/class/drm/card*-*; do
+    if grep -qa 'DELL U2722DE' "$connector/edid"; then
+      if [[ "$connector" == *HDMI* ]]; then
+        echo "$HDMI"
+      else
+        echo "$USB_C"
+      fi
+      return
+    fi
+  done
+  return 1
+}
+
+# Exit with a notification if the monitor isn't connected. Also notify about
+# any later failure, because nobody sees the errors of a keyboard shortcut.
+require_monitor() {
+  if ! own_input > /dev/null; then
+    notify "Monitor not connected" "The Dell U2722DE isn't connected to this laptop."
+    exit 1
+  fi
+  set -E
+  trap 'notify "Could not control the monitor" "Check that the Dell U2722DE is on and that DDC/CI is enabled in its menu."' ERR
+}

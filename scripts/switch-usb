@@ -1,0 +1,39 @@
+#!/bin/bash
+# Move the keyboard, mouse and other USB devices plugged into the Dell U2722DE
+# to the laptop shown on the left or on the right of the split screen.
+#
+# This has to run on the laptop which currently has the USB devices.
+
+set -euo pipefail
+
+# shellcheck source=dell-monitor.sh
+source "$(dirname "$(readlink -f "$0")")/dell-monitor.sh"
+
+case "${1:-}" in
+  left) vcp=60 ;;  # main input
+  right) vcp=E8 ;; # sub-window input
+  *)
+    echo >&2 "Usage: switch-usb left|right"
+    exit 2
+    ;;
+esac
+
+require_monitor
+
+notify "Switching keyboard and mouse to the $1…"
+
+# The monitor ignores the command while the split screen is off
+if [ "$(get E9)" = 0x00 ]; then
+  notify "Keyboard and mouse not switched" "Enable picture-in-picture first (Super+Ctrl+P)."
+  exit 1
+fi
+
+target="$(get "$vcp")"
+own="$(own_input)"
+# The monitor can only toggle between the laptops, so do nothing if the devices
+# are already where they should be.
+if [ "$target" != "$own" ]; then
+  set_value E7 0xFF00
+else
+  notify "Keyboard and mouse are already on the $1 laptop"
+fi

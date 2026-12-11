@@ -1,0 +1,57 @@
+#!/bin/bash
+# Toggle a 50/50 split screen on the Dell U2722DE via DDC/CI. The HDMI laptop is
+# on the left and the USB-C laptop on the right, as they are on my desk. Turning
+# the split off shows the laptop which runs this script.
+
+set -euo pipefail
+
+# shellcheck source=dell-monitor.sh
+source "$(dirname "$(readlink -f "$0")")/dell-monitor.sh"
+
+require_monitor
+
+# Talking to the monitor takes a while, so show that the key press registered
+notify "Toggling picture-in-picture…"
+
+# Swap the left and the right half. Unlike changing the main input, this doesn't
+# make the monitor move the keyboard and mouse to the other laptop.
+swap() {
+  set_value E5 0xF001
+}
+
+# The monitor ignores or rejects commands while it changes the layout
+settle() {
+  sleep 5
+}
+
+pip="$(get E9)"
+# The main input, which is shown full screen or on the left
+main="$(get 60)"
+
+if [ "$pip" != 0x00 ]; then
+  notify "Disabling picture-in-picture…"
+  if [ "$main" != "$(own_input)" ]; then
+    swap
+    settle
+  fi
+  set_value E9 0x00
+  exit
+fi
+
+case "$main" in
+  "$USB_C") other="$HDMI" ;;
+  "$HDMI") other="$USB_C" ;;
+  *)
+    echo >&2 "toggle-pip: Unexpected input source $main"
+    exit 1
+    ;;
+esac
+
+notify "Enabling picture-in-picture…"
+set_value E8 "$other"
+# 0x24 is the 50/50 split (picture-by-picture), 0x00 is off
+set_value E9 0x24
+if [ "$main" != "$HDMI" ]; then
+  settle
+  swap
+fi
