@@ -22,6 +22,13 @@ rm /tmp/activate-window-by-title.zip
 # Load the GNOME config
 dconf load /org/gnome/ < "$DIR/gnome.dconf"
 
+# Keyboard shortcuts for the Dell monitor scripts of ubuntu-system-config. This
+# has to come after loading the GNOME config, which can replace the list of
+# custom shortcuts.
+set-gnome-keybinding.py "Toggle PIP" "toggle-pip" "<Super><Control>p"
+set-gnome-keybinding.py "USB to left laptop" "switch-usb left" "<Control><Super>Left"
+set-gnome-keybinding.py "USB to right laptop" "switch-usb right" "<Control><Super>Right"
+
 # Put clipboard push and pull at the top of the GSConnect device menus.
 # Device IDs differ between machines, so this can't be part of gnome.dconf.
 # Rerun this script after pairing a new device.
