@@ -9,7 +9,7 @@ sudo apt-get install -y guake
 echo "Loading guake config"
 dconf load /org/guake/ < "$DIR/guake.dconf"
 
-echo "Installing Copilot session recovery at Guake startup"
+echo "Installing Copilot and Claude session recovery at Guake startup"
 mkdir -p "$HOME/.local/bin" "$HOME/.copilot/extensions"
 for target in "$HOME/.local/bin/guake-copilot-recovery" "$HOME/.copilot/extensions/guake-recovery"; do
     if [[ -e "$target" && ! -L "$target" ]]; then

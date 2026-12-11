@@ -18,6 +18,9 @@
 # /voice additionally needs ALSA's PulseAudio plugin on the host:
 #   sudo apt install libasound2-plugins
 #
+# Interactive conversations started in a Guake tab are resumed in new tabs when
+# Guake next starts after a crash or shutdown (see guake-copilot-recovery).
+#
 # Use --shell to open the calling Bash or Zsh inside the sandbox for debugging.
 #
 # Usage: claude [--shell] [claude args...]
@@ -72,6 +75,40 @@ if [[ "$RUN_INTERACTIVE_SHELL" == true ]]; then
     if [[ -z "$INTERACTIVE_SHELL_PATH" ]]; then
         echo "error: --shell could not find an accessible Bash or Zsh executable" >&2
         exit 1
+    fi
+fi
+
+# Register this launch for recovery before anything below can block or fail.
+SCRIPT_DIR="$(dirname "$(realpath "${BASH_SOURCE[0]}")")"
+RECOVERY_HELPER="$SCRIPT_DIR/guake-copilot-recovery"
+RECOVERY_PLUGIN="$(realpath -m "$SCRIPT_DIR/../claude/guake-recovery")"
+RECOVERY_TOKEN=
+cleanup_guake_recovery() {
+    if [[ -n "$RECOVERY_TOKEN" ]]; then
+        "$RECOVERY_HELPER" --agent claude finish "$RECOVERY_TOKEN" "$$" "$1" ||
+            warn "could not clear Guake recovery state"
+    fi
+}
+trap 'cleanup_guake_recovery "$?"' EXIT
+
+# Print mode and management subcommands have no conversation to bring back.
+TRACK_SESSION=true
+case "${1:-}" in
+agents|attach|auth|auto-mode|doctor|gateway|import|install|logs|mcp|plugin|plugins|purge|respawn|rm|setup-token|stop|kill|ultrareview|update|upgrade)
+    TRACK_SESSION=false
+    ;;
+esac
+for arg in "$@"; do
+    case "$arg" in
+    -p|--print|-h|--help|-v|--version|--bg|--background)
+        TRACK_SESSION=false
+        ;;
+    esac
+done
+if [[ -t 0 && -t 1 && -n "${GUAKE_TAB_UUID:-}" && "$RUN_INTERACTIVE_SHELL" == false &&
+    "$TRACK_SESSION" == true ]]; then
+    if ! RECOVERY_TOKEN="$("$RECOVERY_HELPER" --agent claude start "$$" "$GUAKE_TAB_UUID")"; then
+        warn "Guake recovery is unavailable for this launch"
     fi
 fi
 
@@ -286,12 +323,31 @@ if [[ "$RUN_INTERACTIVE_SHELL" == true ]]; then
     SANDBOX_CMD=("$INTERACTIVE_SHELL_PATH" -i)
 fi
 
+# The plugin's hooks report the session ID to the recovery helper.
+RECOVERY_ARGS=()
+if [[ -n "$RECOVERY_TOKEN" ]]; then
+    RECOVERY_ARGS=(
+        --ro-bind "$RECOVERY_HELPER" "$RECOVERY_HELPER"
+        --ro-bind "$RECOVERY_PLUGIN" "$RECOVERY_PLUGIN"
+        --setenv CLAUDE_GUAKE_LAUNCH_ID "$RECOVERY_TOKEN"
+        --setenv CLAUDE_GUAKE_RECOVERY_HELPER "$RECOVERY_HELPER"
+    )
+    SANDBOX_CMD=("$CLAUDE_BIN" --plugin-dir "$RECOVERY_PLUGIN" "$@")
+fi
+
 # Claude Code clears the screen on startup, so give warnings a chance to be read.
 if [[ "$WARNED" == true && -t 0 && -t 2 ]]; then
     read -r -p "Press Enter to continue (Ctrl+C to abort) "
 fi
 
-exec bwrap \
+BWRAP_COMMAND=(bwrap)
+if [[ -n "$RECOVERY_TOKEN" ]]; then
+    # The helper stays around as the launcher process and updates the recovery
+    # record when the sandbox exits.
+    BWRAP_COMMAND=("$RECOVERY_HELPER" --agent claude supervise "$RECOVERY_TOKEN" -- bwrap)
+fi
+
+exec "${BWRAP_COMMAND[@]}" \
     --unshare-all \
     --share-net \
     --die-with-parent \
@@ -329,6 +385,7 @@ exec bwrap \
     "${SIGNING_ARGS[@]}" \
     "${WAYLAND_ARGS[@]}" \
     "${VOICE_ARGS[@]}" \
+    "${RECOVERY_ARGS[@]}" \
     \
     --setenv HOME "$HOME" \
     --setenv CLAUDE_CONFIG_DIR "$CLAUDE_CONFIG_DIR" \

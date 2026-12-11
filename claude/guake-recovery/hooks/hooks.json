@@ -1,0 +1,26 @@
+{
+  "hooks": {
+    "SessionStart": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "\"$CLAUDE_GUAKE_RECOVERY_HELPER\" --agent claude hook",
+            "timeout": 5
+          }
+        ]
+      }
+    ],
+    "UserPromptSubmit": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "\"$CLAUDE_GUAKE_RECOVERY_HELPER\" --agent claude hook",
+            "timeout": 5
+          }
+        ]
+      }
+    ]
+  }
+}

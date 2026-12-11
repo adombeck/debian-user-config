@@ -1,10 +1,12 @@
-"""Guake startup recovery of exact, interrupted Copilot sessions."""
+"""Guake startup recovery of exact, interrupted Copilot and Claude sessions."""
 
 import importlib.machinery
 import importlib.util
+import io
 import json
 import os
 import pty
+import select
 import shlex
 import signal
 import subprocess
@@ -120,7 +122,7 @@ class GuakeRecoveryTests(unittest.TestCase):
                 "GUAKE_TAB_UUID": self.tab,
             }
             process = subprocess.Popen(
-                [str(recovery.WRAPPER)],
+                [str(recovery.COPILOT.wrapper)],
                 env=environment,
                 stdin=slave,
                 stdout=slave,
@@ -174,7 +176,7 @@ class GuakeRecoveryTests(unittest.TestCase):
                     "env",
                     f"COPILOT_HOME={self.home}",
                     f"COPILOT_GUAKE_LAUNCH_ID={token}",
-                    str(recovery.WRAPPER),
+                    str(recovery.COPILOT.wrapper),
                     "--resume",
                     self.session,
                 ]
@@ -409,6 +411,161 @@ class GuakeRecoveryTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.start()
         self.assertEqual(state.read_text(), "partial state")
+
+
+class ClaudeRecoveryTests(unittest.TestCase):
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.home = Path(temporary.name).resolve()
+        self.project = self.home / "projects/example"
+        self.project.mkdir(parents=True)
+        environment = patch.dict(os.environ, {"HOME": str(self.home)})
+        environment.start()
+        self.addCleanup(environment.stop)
+        for name in ("COPILOT_HOME", "COPILOT_GUAKE_LAUNCH_ID", "CLAUDE_PROJECT_DIR",
+                     "CLAUDE_GUAKE_LAUNCH_ID", "GUAKE_TAB_UUID"):
+            os.environ.pop(name, None)
+        self.tab = str(uuid.uuid4())
+        self.session = str(uuid.uuid4())
+
+    def start(self, agent=recovery.CLAUDE):
+        return recovery.begin(os.getpid(), self.tab, agent)
+
+    def entries(self):
+        with recovery.locked_state(recovery.CLAUDE) as entries:
+            return json.loads(json.dumps(entries))
+
+    def transcript(self):
+        directory = self.home / ".claude/projects/-example"
+        directory.mkdir(parents=True, exist_ok=True)
+        (directory / f"{self.session}.jsonl").touch()
+
+    def hook(self, token, cwd):
+        data = json.dumps({"session_id": self.session, "cwd": str(cwd)})
+        with patch.dict(os.environ, {"CLAUDE_GUAKE_LAUNCH_ID": token}):
+            recovery.record_hook(io.StringIO(data))
+
+    def interrupted(self, agent=recovery.CLAUDE):
+        token = self.start(agent)
+        recovery.record(token, self.session, str(self.project), agent=agent)
+        with recovery.locked_state(agent) as entries:
+            entries[token]["owner"]["boot"] = "previous-boot"
+        return token
+
+    def test_hook_records_the_project_directory_not_the_current_one(self):
+        token = self.start()
+        with patch.dict(os.environ, {"CLAUDE_PROJECT_DIR": str(self.project)}):
+            self.hook(token, self.project / "subdirectory")
+        entry = self.entries()[token]
+        self.assertEqual(entry["session_id"], self.session)
+        self.assertEqual(entry["cwd"], str(self.project))
+
+    def test_restore_resumes_both_agents_in_the_order_they_were_opened(self):
+        self.transcript()
+        (self.home / ".copilot/session-state" / self.session).mkdir(parents=True)
+        claude = self.interrupted()
+        copilot = self.interrupted(recovery.COPILOT)
+        commands = []
+
+        def reopen(command):
+            words = shlex.split(command)
+            commands.append(words)
+            for agent, token in ((recovery.CLAUDE, claude), (recovery.COPILOT, copilot)):
+                if f"{agent.launch_variable}={token}" in words:
+                    with patch.dict(os.environ, {agent.launch_variable: token}):
+                        self.start(agent)
+
+        with patch.object(recovery, "open_tab", side_effect=reopen):
+            self.assertEqual(recovery.restore((recovery.COPILOT, recovery.CLAUDE)), 0)
+        self.assertEqual(
+            commands[0],
+            [
+                "cd", "--", str(self.project), "&&", "exec", "env",
+                f"CLAUDE_GUAKE_LAUNCH_ID={claude}",
+                str(recovery.CLAUDE.wrapper), "--resume", self.session,
+            ],
+        )
+        self.assertIn(str(recovery.COPILOT.wrapper), commands[1])
+
+    def test_conversation_without_a_transcript_is_forgotten(self):
+        self.interrupted()
+        with patch.object(recovery, "open_tab") as reopen:
+            self.assertEqual(recovery.restore((recovery.CLAUDE,)), 0)
+            reopen.assert_not_called()
+        self.assertEqual(self.entries(), {})
+
+    def test_directory_with_control_characters_is_not_typed_into_a_terminal(self):
+        self.transcript()
+        self.project = self.home / "projects/evil\x03dir"
+        self.project.mkdir()
+        self.interrupted()
+        with (
+            patch.object(recovery, "open_tab") as reopen,
+            patch("sys.stderr"),
+        ):
+            self.assertEqual(recovery.restore((recovery.CLAUDE,)), 1)
+            reopen.assert_not_called()
+
+    @unittest.skipIf(os.getuid() == 0, "Needs an unprivileged launcher")
+    def test_wrapper_tracks_the_launch_until_it_ends(self):
+        """Run the real wrapper with a stand-in for bwrap and Claude."""
+        binaries = self.home / ".local/bin"
+        binaries.mkdir(parents=True)
+        # Stands in for the sandbox: reports the session like the hook would.
+        (binaries / "bwrap").write_text(
+            "#!/bin/sh\n"
+            'while [ "$1" != --setenv ] || [ "$2" != CLAUDE_GUAKE_LAUNCH_ID ]; do shift; done\n'
+            f'echo \'{{"session_id": "{self.session}", "cwd": "{self.project}"}}\' |\n'
+            f'    CLAUDE_GUAKE_LAUNCH_ID="$3" "{HELPER}" --agent claude hook\n'
+            'echo ready\n'
+            'read -r answer && exit "$answer"\n'
+        )
+        for name in ("claude", "claude.real"):
+            (binaries / name).write_text("#!/bin/sh\n")
+        for binary in binaries.iterdir():
+            binary.chmod(0o755)
+        environment = {
+            "HOME": str(self.home),
+            "PATH": f"{binaries}:/usr/bin:/bin",
+            "GUAKE_TAB_UUID": self.tab,
+        }
+        for ending, kept in (("0", False), ("1", False), (signal.SIGTERM, True)):
+            with self.subTest(ending=ending):
+                master, slave = pty.openpty()
+                process = subprocess.Popen(
+                    [str(recovery.CLAUDE.wrapper)],
+                    env=environment,
+                    cwd=self.project,
+                    stdin=slave,
+                    stdout=slave,
+                    stderr=slave,
+                    start_new_session=True,
+                )
+                os.close(slave)
+                try:
+                    output = b""
+                    while b"ready" not in output:
+                        self.assertTrue(select.select([master], [], [], 10)[0], output)
+                        output += os.read(master, 1024)
+                        if b"Press Enter" in output and b"ready" not in output:
+                            os.write(master, b"\n")
+                            output = output.replace(b"Press Enter", b"")
+                    (token, entry), = self.entries().items()
+                    self.assertEqual(entry["session_id"], self.session)
+                    self.assertEqual(entry["owner"]["pid"], process.pid)
+                    if ending == signal.SIGTERM:
+                        os.killpg(process.pid, ending)
+                    else:
+                        os.write(master, f"{ending}\n".encode())
+                    status = process.wait(timeout=10)
+                finally:
+                    if process.poll() is None:
+                        os.killpg(process.pid, signal.SIGKILL)
+                        process.wait(timeout=5)
+                    os.close(master)
+                self.assertEqual(status, 143 if kept else int(ending))
+                self.assertEqual(token in self.entries(), kept)
 
 
 if __name__ == "__main__":

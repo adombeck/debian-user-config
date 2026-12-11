@@ -1,5 +1,5 @@
 #!/usr/bin/python3
-"""Track, recover, and stash Copilot sessions in Guake."""
+"""Track and recover Copilot and Claude sessions in Guake; stash Copilot ones."""
 
 import argparse
 import fcntl
@@ -14,14 +14,49 @@ import tempfile
 import time
 import uuid
 from contextlib import contextmanager
+from dataclasses import dataclass
 from pathlib import Path
 
-WRAPPER = Path(__file__).resolve().with_name("copilot")
 DBUS_INTERFACE = "org.guake3.RemoteControl"
 
 
 def copilot_home():
     return Path(os.environ.get("COPILOT_HOME", Path.home() / ".copilot")).resolve()
+
+
+def claude_home():
+    # The Claude wrapper always uses ~/.claude.
+    return (Path.home() / ".claude").resolve()
+
+
+@dataclass(frozen=True)
+class Agent:
+    name: str
+    wrapper: Path
+    launch_variable: str
+
+
+COPILOT = Agent(
+    "Copilot",
+    Path(__file__).resolve().with_name("copilot"),
+    "COPILOT_GUAKE_LAUNCH_ID",
+)
+CLAUDE = Agent(
+    "Claude",
+    Path(__file__).resolve().with_name("claude"),
+    "CLAUDE_GUAKE_LAUNCH_ID",
+)
+AGENTS = {"copilot": COPILOT, "claude": CLAUDE}
+
+
+def home(agent):
+    return claude_home() if agent == CLAUDE else copilot_home()
+
+
+def saved_session(session_id, agent):
+    if agent == CLAUDE:
+        return any(home(agent).glob(f"projects/*/{session_id}.jsonl"))
+    return (home(agent) / "session-state" / session_id).is_dir()
 
 
 def identifier(value):
@@ -66,8 +101,8 @@ def guake_owner(pid):
 
 
 @contextmanager
-def locked_state():
-    directory = copilot_home() / "guake-recovery"
+def locked_state(agent=COPILOT):
+    directory = home(agent) / "guake-recovery"
     directory.mkdir(mode=0o700, parents=True, exist_ok=True)
     with (directory / "state.lock").open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
@@ -97,16 +132,16 @@ def locked_state():
             temporary.unlink(missing_ok=True)
 
 
-def begin(pid, tab):
+def begin(pid, tab, agent=COPILOT):
     tab = identifier(tab)
-    token = identifier(os.environ.get("COPILOT_GUAKE_LAUNCH_ID", str(uuid.uuid4())))
+    token = identifier(os.environ.get(agent.launch_variable, str(uuid.uuid4())))
     identity = owner(pid)
     if identity is None:
-        raise ValueError("Copilot launcher is not running")
-    with locked_state() as entries:
+        raise ValueError(f"{agent.name} launcher is not running")
+    with locked_state(agent) as entries:
         previous = entries.get(token, {})
         if running(previous):
-            raise ValueError("This Copilot launch is already running")
+            raise ValueError(f"This {agent.name} launch is already running")
         entries[token] = {
             "owner": identity,
             "guake_owner": guake_owner(pid),
@@ -124,11 +159,11 @@ def begin(pid, tab):
     return token
 
 
-def record(token, session_id, cwd, stash_name=None):
+def record(token, session_id, cwd, stash_name=None, agent=COPILOT):
     token, session_id = identifier(token), identifier(session_id)
     if not Path(cwd).is_absolute():
         raise ValueError("Session directory must be absolute")
-    with locked_state() as entries:
+    with locked_state(agent) as entries:
         if token not in entries:
             if stash_name is not None:
                 raise ValueError("This session is not tracked by the Guake launcher")
@@ -165,11 +200,23 @@ def close_terminal(pid):
     os.kill(terminal_pid, signal.SIGHUP)
 
 
-def finish(token, pid, status):
+def record_hook(stream):
+    """Record the session named by a Claude Code hook's JSON input."""
+    token = os.environ.get(CLAUDE.launch_variable)
+    if not token:
+        return
+    data = json.load(stream)
+    # Claude only resumes a conversation from its project directory, while the
+    # hook's cwd follows the directory changes made during the session.
+    directory = os.environ.get("CLAUDE_PROJECT_DIR") or data["cwd"]
+    record(token, data["session_id"], directory, agent=CLAUDE)
+
+
+def finish(token, pid, status, agent=COPILOT, interrupted=False):
     token = identifier(token)
     identity = owner(pid)
     close_requested = False
-    with locked_state() as entries:
+    with locked_state(agent) as entries:
         entry = entries.get(token)
         if not identity or not entry or entry.get("owner") != identity:
             return
@@ -178,7 +225,11 @@ def finish(token, pid, status):
         if "stashed_at" in entry:
             entry["owner"] = None
             close_requested = entry.pop("close_requested", False) and not guake_died
-        elif guake_died or (status and entry["recovering"] and not entry["confirmed"]):
+        elif (
+            guake_died
+            or interrupted
+            or (status and entry["recovering"] and not entry["confirmed"])
+        ):
             entry["owner"] = None
         else:
             del entries[token]
@@ -186,18 +237,52 @@ def finish(token, pid, status):
         close_terminal(pid)
 
 
-def recovery_command(token, entry, replace_shell=True):
+def supervise(token, command, agent=CLAUDE):
+    """Run a launcher's command, keeping its record if the system stops it."""
+    received = set()
+    child = None
+
+    def forward(number, _frame):
+        received.add(number)
+        if child:
+            child.send_signal(number)
+
+    # The terminal sends SIGINT to the child itself.
+    signal.signal(signal.SIGINT, lambda *_: None)
+    for number in (signal.SIGHUP, signal.SIGTERM):
+        signal.signal(number, forward)
+    status = 1
+    try:
+        # The launcher passes file descriptors on to the sandbox.
+        child = subprocess.Popen(command, close_fds=False)
+        status = child.wait()
+        if status < 0:
+            status = 128 - status
+    finally:
+        # A shutdown sends SIGTERM, possibly while Guake is still running.
+        interrupted = signal.SIGTERM in received or status == 128 + signal.SIGTERM
+        try:
+            finish(token, os.getpid(), status, agent, interrupted)
+        except (OSError, TypeError, ValueError) as error:
+            print(f"Guake {agent.name} recovery: {error}", file=sys.stderr)
+    return status
+
+
+def recovery_command(token, entry, replace_shell=True, agent=COPILOT):
     session_id = identifier(entry["session_id"])
     cwd = entry["cwd"]
     if not Path(cwd).is_absolute() or not Path(cwd).is_dir():
         raise ValueError(f"Session directory is unavailable: {cwd}")
-    if not (copilot_home() / "session-state" / session_id).is_dir():
-        raise ValueError(f"Saved Copilot session is unavailable: {session_id}")
+    # The command is typed into a terminal, where control characters act as keys.
+    if not cwd.isprintable():
+        raise ValueError(f"Session directory has control characters: {cwd!r}")
+    if not saved_session(session_id, agent):
+        raise ValueError(f"Saved {agent.name} session is unavailable: {session_id}")
     command = [
         "env",
-        f"COPILOT_HOME={copilot_home()}",
-        f"COPILOT_GUAKE_LAUNCH_ID={identifier(token)}",
-        str(WRAPPER),
+        *([f"COPILOT_HOME={copilot_home()}"] if agent == COPILOT else []),
+        f"{agent.launch_variable}={identifier(token)}",
+        str(agent.wrapper),
         "--resume",
         session_id,
     ]
@@ -225,48 +310,67 @@ def open_tab(command):
     )
 
 
-def restore():
-    directory = copilot_home() / "guake-recovery"
-    directory.mkdir(mode=0o700, parents=True, exist_ok=True)
+def restore_session(token, agent):
+    with locked_state(agent) as entries:
+        entry = entries.get(token)
+        if (
+            not entry
+            or not entry.get("session_id")
+            or running(entry)
+            or "stashed_at" in entry
+        ):
+            return
+        # Claude writes no transcript before the first prompt, so there is no
+        # conversation to bring back.
+        if any(
+            running(other) and other.get("session_id") == entry["session_id"]
+            for other in entries.values()
+        ) or (agent == CLAUDE and not saved_session(entry["session_id"], agent)):
+            del entries[token]
+            return
+        command = recovery_command(token, entry, agent=agent)
+    open_tab(command)
+    deadline = time.monotonic() + 10
+    while time.monotonic() < deadline:
+        with locked_state(agent) as entries:
+            if token not in entries or running(entries[token]):
+                return
+        time.sleep(0.05)
+    raise TimeoutError(f"The recovered {agent.name} launcher did not start")
+
+
+def restore(agents=(COPILOT,)):
     failed = False
-    with (directory / "restore.lock").open("a") as lock:
-        fcntl.flock(lock, fcntl.LOCK_EX)
-        with locked_state() as entries:
-            tokens = sorted(entries, key=lambda token: entries[token]["opened_at"])
-        for token in tokens:
+    locks = []
+    sessions = []
+    try:
+        for agent in agents:
             try:
-                with locked_state() as entries:
-                    entry = entries.get(token)
-                    if (
-                        not entry
-                        or not entry.get("session_id")
-                        or running(entry)
-                        or "stashed_at" in entry
-                    ):
-                        continue
-                    if any(
-                        running(other)
-                        and other.get("session_id") == entry["session_id"]
-                        for other in entries.values()
-                    ):
-                        del entries[token]
-                        continue
-                    command = recovery_command(token, entry)
-                open_tab(command)
-                deadline = time.monotonic() + 10
-                while time.monotonic() < deadline:
-                    with locked_state() as entries:
-                        if token not in entries or running(entries[token]):
-                            break
-                    time.sleep(0.05)
-                else:
-                    raise TimeoutError("The recovered Copilot launcher did not start")
+                directory = home(agent) / "guake-recovery"
+                directory.mkdir(mode=0o700, parents=True, exist_ok=True)
+                locks.append((directory / "restore.lock").open("a"))
+                fcntl.flock(locks[-1], fcntl.LOCK_EX)
+                with locked_state(agent) as entries:
+                    sessions += [
+                        (entry["opened_at"], token, agent)
+                        for token, entry in entries.items()
+                    ]
+            except (OSError, TypeError, ValueError) as error:
+                failed = True
+                print(f"Could not restore {agent.name}: {error}", file=sys.stderr)
+        # Open the tabs of all agents in the order they were first opened.
+        for _, token, agent in sorted(sessions, key=lambda session: session[:2]):
+            try:
+                restore_session(token, agent)
             except (OSError, ValueError, subprocess.SubprocessError) as error:
                 failed = True
                 print(
-                    f"Could not restore Copilot {entry['session_id']}: {error}",
+                    f"Could not restore {agent.name} launch {token}: {error}",
                     file=sys.stderr,
                 )
+    finally:
+        for lock in locks:
+            lock.close()
     return int(failed)
 
 
@@ -340,6 +444,7 @@ def pop_stash(select=False):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--agent", choices=AGENTS, default="copilot")
     commands = parser.add_subparsers(dest="command")
     start = commands.add_parser("start")
     start.add_argument("pid", type=int)
@@ -353,6 +458,10 @@ def main():
     end.add_argument("pid", type=int)
     end.add_argument("status", type=int)
     commands.add_parser("restore")
+    commands.add_parser("hook")
+    run = commands.add_parser("supervise")
+    run.add_argument("token")
+    run.add_argument("argv", nargs="+")
     save = commands.add_parser("stash")
     save.add_argument("token")
     save.add_argument("session_id")
@@ -361,13 +470,19 @@ def main():
     commands.add_parser("unstash").add_argument("token")
     commands.add_parser("pop").add_argument("--list", action="store_true")
     args = parser.parse_args()
+    agent = AGENTS[args.agent]
     try:
         if args.command == "start":
-            print(begin(args.pid, args.tab))
+            print(begin(args.pid, args.tab, agent))
         elif args.command == "record":
-            record(args.token, args.session_id, args.cwd)
+            record(args.token, args.session_id, args.cwd, agent=agent)
+        elif args.command == "hook":
+            # Prints nothing: Claude adds a prompt hook's output to its context.
+            record_hook(sys.stdin)
+        elif args.command == "supervise":
+            return supervise(args.token, args.argv, agent)
         elif args.command == "finish":
-            finish(args.token, args.pid, args.status)
+            finish(args.token, args.pid, args.status, agent)
         elif args.command == "stash":
             stash(args.token, args.session_id, args.cwd, args.name)
         elif args.command == "unstash":
@@ -378,9 +493,10 @@ def main():
         elif args.command == "pop":
             return pop_stash(args.list)
         else:
-            return restore()
-    except (OSError, TypeError, ValueError, subprocess.SubprocessError) as error:
-        print(f"Guake Copilot recovery: {error}", file=sys.stderr)
+            # Guake runs the helper without arguments at startup.
+            return restore((COPILOT, CLAUDE))
+    except (OSError, KeyError, TypeError, ValueError, subprocess.SubprocessError) as error:
+        print(f"Guake {agent.name} recovery: {error}", file=sys.stderr)
         return 1
     return 0
 

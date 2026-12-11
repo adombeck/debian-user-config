@@ -1,0 +1,5 @@
+{
+  "name": "guake-recovery",
+  "version": "1.0.0",
+  "description": "Records the session of a Guake tab so that it is resumed after a crash or shutdown"
+}
