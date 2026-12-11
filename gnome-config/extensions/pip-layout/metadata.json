@@ -1,0 +1,13 @@
+{
+  "uuid": "pip-layout@adrian.dombeck",
+  "name": "PIP Layout",
+  "description": "Adapt the desktop when the Dell monitor is split between two laptops.",
+  "version": 1,
+  "shell-version": [
+    "50"
+  ],
+  "session-modes": [
+    "user",
+    "unlock-dialog"
+  ]
+}

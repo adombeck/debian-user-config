@@ -19,6 +19,10 @@ gnome-extensions install --force /tmp/activate-window-by-title.zip
 rm /tmp/activate-window-by-title.zip
 
 
+(cd "${DIR}/extensions/pip-layout" && zip -q /tmp/pip-layout.zip extension.js metadata.json)
+gnome-extensions install --force /tmp/pip-layout.zip
+rm /tmp/pip-layout.zip
+
 # Load the GNOME config
 dconf load /org/gnome/ < "$DIR/gnome.dconf"
 
