@@ -44,20 +44,27 @@ set_value() {
   output="$(monitor setvcp "$@" --noverify)" || { echo >&2 "$output"; return 1; }
 }
 
-# Print the monitor input which this laptop is connected to
-own_input() {
+# Print the sysfs directory of the connector which the monitor is connected to
+own_connector() {
   local connector
   for connector in /sys/class/drm/card*-*; do
     if grep -qa 'DELL U2722DE' "$connector/edid"; then
-      if [[ "$connector" == *HDMI* ]]; then
-        echo "$HDMI"
-      else
-        echo "$USB_C"
-      fi
+      echo "$connector"
       return
     fi
   done
   return 1
+}
+
+# Print the monitor input which this laptop is connected to
+own_input() {
+  local connector
+  connector="$(own_connector)" || return 1
+  if [[ "$connector" == *HDMI* ]]; then
+    echo "$HDMI"
+  else
+    echo "$USB_C"
+  fi
 }
 
 # Exit with a notification if the monitor isn't connected. Also notify about

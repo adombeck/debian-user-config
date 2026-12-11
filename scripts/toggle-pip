@@ -10,8 +10,13 @@ source "$(dirname "$(readlink -f "$0")")/dell-monitor.sh"
 
 require_monitor
 
-# Talking to the monitor takes a while, so show that the key press registered
-notify "Toggling picture-in-picture…"
+# Talking to the monitor takes a while, so notify first. In PIP mode, the monitor
+# offers each laptop half of its width, which we can tell without asking it.
+if [[ "$(head -n1 "$(own_connector)/modes")" == 1280x* ]]; then
+  notify "Disabling picture-in-picture…"
+else
+  notify "Enabling picture-in-picture…"
+fi
 
 # Swap the left and the right half. Unlike changing the main input, this doesn't
 # make the monitor move the keyboard and mouse to the other laptop.
@@ -29,7 +34,6 @@ pip="$(get E9)"
 main="$(get 60)"
 
 if [ "$pip" != 0x00 ]; then
-  notify "Disabling picture-in-picture…"
   if [ "$main" != "$(own_input)" ]; then
     swap
     settle
@@ -47,7 +51,6 @@ case "$main" in
     ;;
 esac
 
-notify "Enabling picture-in-picture…"
 set_value E8 "$other"
 # 0x24 is the 50/50 split (picture-by-picture), 0x00 is off
 set_value E9 0x24
