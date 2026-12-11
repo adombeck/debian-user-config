@@ -54,8 +54,11 @@ export default class PipLayoutExtension extends Extension {
     #snapshotId = 0;
     // The Dell monitor while it's connected and not in PIP mode
     #fullMonitor = null;
+    // Whether the displays still have to be checked for the first time
+    #startup = true;
 
     enable() {
+        this.#startup = true;
         this.#stateFile = GLib.build_filenamev(
             [GLib.get_user_state_dir(), 'pip-layout.json']);
         this.#state = this.#loadState();
@@ -148,8 +151,15 @@ export default class PipLayoutExtension extends Extension {
             this.#state.laptopOff = !laptopOn;
         }
 
+        const startup = this.#startup;
+        this.#startup = false;
+
         if (pip === this.#state.pip) {
             this.#saveState();
+            // After a reboot in PIP mode, GNOME turns on the laptop screen
+            // although the mode didn't change
+            if (startup && pip && this.#state.laptopOff && laptopOn)
+                await this.#useOnly(serial, dell);
             return;
         }
         this.#state.pip = pip;
