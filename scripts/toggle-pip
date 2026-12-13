@@ -78,9 +78,10 @@ set_value_confirmed E9 0x24
 # they were on the USB-C laptop, move them back.
 if [ "$main" != "$HDMI" ] && [ "$(own_input)" != "$HDMI" ]; then
   wait_for_usb_devices_to_leave
-  # The monitor ignores the command until the split is ready, so repeat it
-  for _ in 1 2 3 4 5 6; do
+  # The command toggles, so send it again only if it was ignored because the
+  # split wasn't ready. Moving the devices takes a few seconds.
+  for _ in 1 2; do
     set_value E7 0xFF00
-    wait_for_usb_devices "$usb_devices_before" 15 && break
+    wait_for_usb_devices "$usb_devices_before" 100 && break
   done
 fi
