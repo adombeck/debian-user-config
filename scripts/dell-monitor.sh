@@ -29,8 +29,17 @@ close_notification() {
     --method org.freedesktop.Notifications.CloseNotification "$id" > /dev/null || true
 }
 
+# Searching all I2C buses for the monitor takes about a second per command, so
+# talk to its bus directly if we can find it.
 monitor() {
-  ddcutil --model 'DELL U2722DE' "$@"
+  local connector bus
+  connector="$(own_connector)" || connector=
+  bus="$(compgen -G "$connector/i2c-*" | head -n1)" || bus=
+  if [ -n "$bus" ]; then
+    ddcutil --bus "${bus##*/i2c-}" --skip-ddc-checks "$@"
+  else
+    ddcutil --model 'DELL U2722DE' "$@"
+  fi
 }
 
 # Print the low byte of a VCP value, e.g. 0x21
