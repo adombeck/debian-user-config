@@ -65,8 +65,8 @@ set_value() {
 # Set a value and wait until the monitor reports it. The monitor is busy for a
 # while after it changes the input or the layout, and ignores commands then.
 set_value_confirmed() {
-  local _
-  for ((_ = 0; _ < 50; _++)); do
+  local i
+  for ((i = 0; i < 50; i++)); do
     set_value "$@" 2> /dev/null || true
     sleep 0.1
     if [ "$(get "$1" 2> /dev/null)" = "$(printf '0x%02x' "$2")" ]; then
