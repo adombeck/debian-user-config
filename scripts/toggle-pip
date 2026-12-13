@@ -26,9 +26,31 @@ close_if_done() {
 }
 trap close_if_done EXIT
 
-# The monitor ignores or rejects commands while it changes the layout
-settle() {
-  sleep 5
+usb_device_count() {
+  lsusb | wc -l
+}
+
+# Wait up to 0.1 s * $2 for at least $1 USB devices
+wait_for_usb_devices() {
+  local _
+  for ((_ = 0; _ < $2; _++)); do
+    if [ "$(usb_device_count)" -ge "$1" ]; then
+      return 0
+    fi
+    sleep 0.1
+  done
+  return 1
+}
+
+# The monitor moves the devices a few seconds after we choose its input
+wait_for_usb_devices_to_leave() {
+  local _
+  for ((_ = 0; _ < 100; _++)); do
+    if [ "$(usb_device_count)" -lt "$usb_devices_before" ]; then
+      return 0
+    fi
+    sleep 0.1
+  done
 }
 
 pip="$(get E9)"
@@ -47,6 +69,7 @@ fi
 
 # HDMI on the left and USB-C on the right. Choosing both before the split starts
 # means the screen only goes black once, unlike swapping the halves afterwards.
+usb_devices_before="$(usb_device_count)"
 set_value E8 "$USB_C"
 set_value 60 "$HDMI"
 # 0x24 is the 50/50 split (picture-by-picture), 0x00 is off
@@ -54,6 +77,10 @@ set_value E9 0x24
 # Choosing the main input moved the keyboard and mouse to the HDMI laptop. If
 # they were on the USB-C laptop, move them back.
 if [ "$main" != "$HDMI" ] && [ "$(own_input)" != "$HDMI" ]; then
-  settle
-  set_value E7 0xFF00
+  wait_for_usb_devices_to_leave
+  # The monitor ignores the command until the split is ready, so repeat it
+  for _ in 1 2 3 4 5 6; do
+    set_value E7 0xFF00
+    wait_for_usb_devices "$usb_devices_before" 15 && break
+  done
 fi
