@@ -17,6 +17,14 @@ if [[ "$(head -n1 "$(own_connector)/modes")" == 1280x* ]]; then
 else
   notify "Enabling picture-in-picture…"
 fi
+# Once it's done, the notification has served its purpose, but keep it if
+# something failed, because the error replaces it
+close_if_done() {
+  if [ "$?" -eq 0 ]; then
+    close_notification
+  fi
+}
+trap close_if_done EXIT
 
 # The monitor ignores or rejects commands while it changes the layout
 settle() {

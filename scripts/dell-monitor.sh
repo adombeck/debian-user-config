@@ -20,6 +20,15 @@ notify() {
   notify-send --transient --print-id --replace-id="$id" "$@" > "$NOTIFICATION_ID_FILE" || true
 }
 
+# Hide the notification which notify showed last
+close_notification() {
+  local id
+  id="$(< "$NOTIFICATION_ID_FILE")" || return 0
+  gdbus call --session --dest org.freedesktop.Notifications \
+    --object-path /org/freedesktop/Notifications \
+    --method org.freedesktop.Notifications.CloseNotification "$id" > /dev/null || true
+}
+
 monitor() {
   ddcutil --model 'DELL U2722DE' "$@"
 }
