@@ -18,12 +18,6 @@ else
   notify "Enabling picture-in-picture…"
 fi
 
-# Swap the left and the right half. Unlike changing the main input, this doesn't
-# make the monitor move the keyboard and mouse to the other laptop.
-swap() {
-  set_value E5 0xF001
-}
-
 # The monitor ignores or rejects commands while it changes the layout
 settle() {
   sleep 5
@@ -34,9 +28,10 @@ pip="$(get E9)"
 main="$(get 60)"
 
 if [ "$pip" != 0x00 ]; then
+  # Choose this laptop's input together with ending the split, which blanks the
+  # screen only once. The keyboard and mouse are already here.
   if [ "$main" != "$(own_input)" ]; then
-    swap
-    settle
+    set_value 60 "$(own_input)"
   fi
   set_value E9 0x00
   exit
