@@ -122,7 +122,7 @@ class GuakeRecoveryTests(unittest.TestCase):
                 "GUAKE_TAB_UUID": self.tab,
             }
             process = subprocess.Popen(
-                [str(recovery.COPILOT.wrapper)],
+                [str(recovery.COPILOT.command[0])],
                 env=environment,
                 stdin=slave,
                 stdout=slave,
@@ -176,7 +176,7 @@ class GuakeRecoveryTests(unittest.TestCase):
                     "env",
                     f"COPILOT_HOME={self.home}",
                     f"COPILOT_GUAKE_LAUNCH_ID={token}",
-                    str(recovery.COPILOT.wrapper),
+                    str(recovery.COPILOT.command[0]),
                     "--resume",
                     self.session,
                 ]
@@ -483,10 +483,10 @@ class ClaudeRecoveryTests(unittest.TestCase):
             [
                 "cd", "--", str(self.project), "&&", "exec", "env",
                 f"CLAUDE_GUAKE_LAUNCH_ID={claude}",
-                str(recovery.CLAUDE.wrapper), "--resume", self.session,
+                recovery.CLAUDE.command[0], "--resume", self.session,
             ],
         )
-        self.assertIn(str(recovery.COPILOT.wrapper), commands[1])
+        self.assertIn(str(recovery.COPILOT.command[0]), commands[1])
 
     def test_conversation_without_a_transcript_is_forgotten(self):
         self.interrupted()
@@ -506,6 +506,30 @@ class ClaudeRecoveryTests(unittest.TestCase):
         ):
             self.assertEqual(recovery.restore((recovery.CLAUDE,)), 1)
             reopen.assert_not_called()
+
+    def test_unsandboxed_records_are_kept_out_of_the_sandbox_and_resume_unsandboxed(self):
+        self.transcript()
+        token = self.interrupted(recovery.UNSANDBOXED)
+        self.assertEqual(self.entries(), {})
+        commands = []
+
+        def reopen(command):
+            commands.append(shlex.split(command))
+            with patch.dict(os.environ, {"CLAUDE_GUAKE_LAUNCH_ID": token}):
+                self.start(recovery.UNSANDBOXED)
+
+        with patch.object(recovery, "open_tab", side_effect=reopen):
+            self.assertEqual(recovery.restore((recovery.CLAUDE, recovery.UNSANDBOXED)), 0)
+        self.assertEqual(
+            commands[0][-5:],
+            [f"CLAUDE_GUAKE_LAUNCH_ID={token}", str(HELPER), "run", "--resume", self.session],
+        )
+
+    def test_only_interactive_conversations_are_tracked(self):
+        for arguments in ([], ["--resume"], ["fix the update script"], ["--model", "opus"]):
+            self.assertTrue(recovery.trackable(arguments), arguments)
+        for arguments in (["update"], ["mcp", "list"], ["-p", "hi"], ["--version"]):
+            self.assertFalse(recovery.trackable(arguments), arguments)
 
     @unittest.skipIf(os.getuid() == 0, "Needs an unprivileged launcher")
     def test_wrapper_tracks_the_launch_until_it_ends(self):
@@ -534,7 +558,7 @@ class ClaudeRecoveryTests(unittest.TestCase):
             with self.subTest(ending=ending):
                 master, slave = pty.openpty()
                 process = subprocess.Popen(
-                    [str(recovery.CLAUDE.wrapper)],
+                    [recovery.CLAUDE.command[0]],
                     env=environment,
                     cwd=self.project,
                     stdin=slave,

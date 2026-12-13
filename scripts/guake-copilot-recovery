@@ -32,31 +32,39 @@ def claude_home():
 @dataclass(frozen=True)
 class Agent:
     name: str
-    wrapper: Path
+    command: tuple
     launch_variable: str
 
 
+HELPER = Path(__file__).resolve()
+CLAUDE_PLUGIN = HELPER.parent.parent / "claude/guake-recovery"
+CLAUDE_VARIABLE = "CLAUDE_GUAKE_LAUNCH_ID"
+
 COPILOT = Agent(
-    "Copilot",
-    Path(__file__).resolve().with_name("copilot"),
-    "COPILOT_GUAKE_LAUNCH_ID",
+    "Copilot", (str(HELPER.with_name("copilot")),), "COPILOT_GUAKE_LAUNCH_ID"
 )
-CLAUDE = Agent(
-    "Claude",
-    Path(__file__).resolve().with_name("claude"),
-    "CLAUDE_GUAKE_LAUNCH_ID",
-)
-AGENTS = {"copilot": COPILOT, "claude": CLAUDE}
+CLAUDE = Agent("Claude", (str(HELPER.with_name("claude")),), CLAUDE_VARIABLE)
+# claude.real, started without the sandbox wrapper.
+UNSANDBOXED = Agent("unsandboxed Claude", (str(HELPER), "run"), CLAUDE_VARIABLE)
+AGENTS = {"copilot": COPILOT, "claude": CLAUDE, "claude-unsandboxed": UNSANDBOXED}
 
 
 def home(agent):
     return claude_home() if agent == CLAUDE else copilot_home()
 
 
+def state_directory(agent):
+    if agent == UNSANDBOXED:
+        # Sandboxed sessions must not be able to add records which are resumed
+        # outside of the sandbox, so keep these where they cannot write.
+        return Path.home() / ".local/state/guake-claude-recovery"
+    return home(agent) / "guake-recovery"
+
+
 def saved_session(session_id, agent):
-    if agent == CLAUDE:
-        return any(home(agent).glob(f"projects/*/{session_id}.jsonl"))
-    return (home(agent) / "session-state" / session_id).is_dir()
+    if agent == COPILOT:
+        return (home(agent) / "session-state" / session_id).is_dir()
+    return any(claude_home().glob(f"projects/*/{session_id}.jsonl"))
 
 
 def identifier(value):
@@ -102,7 +110,7 @@ def guake_owner(pid):
 
 @contextmanager
 def locked_state(agent=COPILOT):
-    directory = home(agent) / "guake-recovery"
+    directory = state_directory(agent)
     directory.mkdir(mode=0o700, parents=True, exist_ok=True)
     with (directory / "state.lock").open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
@@ -202,14 +210,15 @@ def close_terminal(pid):
 
 def record_hook(stream):
     """Record the session named by a Claude Code hook's JSON input."""
-    token = os.environ.get(CLAUDE.launch_variable)
+    token = os.environ.get(CLAUDE_VARIABLE)
+    agent = AGENTS[os.environ.get("CLAUDE_GUAKE_RECOVERY_AGENT", "claude")]
     if not token:
         return
     data = json.load(stream)
     # Claude only resumes a conversation from its project directory, while the
     # hook's cwd follows the directory changes made during the session.
     directory = os.environ.get("CLAUDE_PROJECT_DIR") or data["cwd"]
-    record(token, data["session_id"], directory, agent=CLAUDE)
+    record(token, data["session_id"], directory, agent=agent)
 
 
 def finish(token, pid, status, agent=COPILOT, interrupted=False):
@@ -268,6 +277,42 @@ def supervise(token, command, agent=CLAUDE):
     return status
 
 
+def trackable(arguments):
+    """Whether this Claude command line opens an interactive conversation."""
+    subcommands = (
+        "agents attach auth auto-mode doctor gateway import install logs mcp "
+        "plugin plugins purge respawn rm setup-token stop kill ultrareview "
+        "update upgrade"
+    ).split()
+    options = {"-p", "--print", "-h", "--help", "-v", "--version", "--bg", "--background"}
+    return arguments[:1] not in [[name] for name in subcommands] and not (
+        options & set(arguments)
+    )
+
+
+def run(arguments):
+    """Start claude.real, tracking its conversation if it is in a Guake tab."""
+    binary = str(Path.home() / ".local/bin/claude.real")
+    tab = os.environ.get("GUAKE_TAB_UUID")
+    token = None
+    if tab and os.isatty(0) and os.isatty(1) and trackable(arguments):
+        try:
+            token = begin(os.getpid(), tab, UNSANDBOXED)
+        except (OSError, TypeError, ValueError) as error:
+            print(f"Guake Claude recovery is unavailable: {error}", file=sys.stderr)
+    if token is None:
+        os.execv(binary, [binary, *arguments])
+    os.environ.update(
+        {
+            CLAUDE_VARIABLE: token,
+            "CLAUDE_GUAKE_RECOVERY_AGENT": "claude-unsandboxed",
+            "CLAUDE_GUAKE_RECOVERY_HELPER": str(HELPER),
+        }
+    )
+    command = [binary, "--plugin-dir", str(CLAUDE_PLUGIN), *arguments]
+    return supervise(token, command, UNSANDBOXED)
+
+
 def recovery_command(token, entry, replace_shell=True, agent=COPILOT):
     session_id = identifier(entry["session_id"])
     cwd = entry["cwd"]
@@ -282,7 +327,7 @@ def recovery_command(token, entry, replace_shell=True, agent=COPILOT):
         "env",
         *([f"COPILOT_HOME={copilot_home()}"] if agent == COPILOT else []),
         f"{agent.launch_variable}={identifier(token)}",
-        str(agent.wrapper),
+        *agent.command,
         "--resume",
         session_id,
     ]
@@ -325,7 +370,7 @@ def restore_session(token, agent):
         if any(
             running(other) and other.get("session_id") == entry["session_id"]
             for other in entries.values()
-        ) or (agent == CLAUDE and not saved_session(entry["session_id"], agent)):
+        ) or (agent != COPILOT and not saved_session(entry["session_id"], agent)):
             del entries[token]
             return
         command = recovery_command(token, entry, agent=agent)
@@ -346,7 +391,7 @@ def restore(agents=(COPILOT,)):
     try:
         for agent in agents:
             try:
-                directory = home(agent) / "guake-recovery"
+                directory = state_directory(agent)
                 directory.mkdir(mode=0o700, parents=True, exist_ok=True)
                 locks.append((directory / "restore.lock").open("a"))
                 fcntl.flock(locks[-1], fcntl.LOCK_EX)
@@ -443,6 +488,9 @@ def pop_stash(select=False):
 
 
 def main():
+    # Passed through unparsed: the arguments are Claude's.
+    if sys.argv[1:2] == ["run"]:
+        return run(sys.argv[2:])
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--agent", choices=AGENTS, default="copilot")
     commands = parser.add_subparsers(dest="command")
@@ -459,9 +507,10 @@ def main():
     end.add_argument("status", type=int)
     commands.add_parser("restore")
     commands.add_parser("hook")
-    run = commands.add_parser("supervise")
-    run.add_argument("token")
-    run.add_argument("argv", nargs="+")
+    commands.add_parser("trackable").add_argument("argv", nargs=argparse.REMAINDER)
+    supervised = commands.add_parser("supervise")
+    supervised.add_argument("token")
+    supervised.add_argument("argv", nargs="+")
     save = commands.add_parser("stash")
     save.add_argument("token")
     save.add_argument("session_id")
@@ -476,6 +525,8 @@ def main():
             print(begin(args.pid, args.tab, agent))
         elif args.command == "record":
             record(args.token, args.session_id, args.cwd, agent=agent)
+        elif args.command == "trackable":
+            return int(not trackable(args.argv[1:]))
         elif args.command == "hook":
             # Prints nothing: Claude adds a prompt hook's output to its context.
             record_hook(sys.stdin)
@@ -494,7 +545,7 @@ def main():
             return pop_stash(args.list)
         else:
             # Guake runs the helper without arguments at startup.
-            return restore((COPILOT, CLAUDE))
+            return restore((COPILOT, CLAUDE, UNSANDBOXED))
     except (OSError, KeyError, TypeError, ValueError, subprocess.SubprocessError) as error:
         print(f"Guake {agent.name} recovery: {error}", file=sys.stderr)
         return 1

@@ -21,5 +21,11 @@ ln -sfn "$DIR/../scripts/guake-copilot-recovery" "$HOME/.local/bin/guake-copilot
 ln -sfn "$DIR/../copilot/extensions/guake-recovery" "$HOME/.copilot/extensions/guake-recovery"
 gsettings set guake.general startup-script "$HOME/.local/bin/guake-copilot-recovery"
 
+# claude.real is started without the wrapper which registers a session.
+ZSH_FUNCTION="source '$(realpath "$DIR/claude-recovery.zsh")'"
+if ! grep -qxF "$ZSH_FUNCTION" "$HOME/.zshrc" 2>/dev/null; then
+    printf '\n%s\n' "$ZSH_FUNCTION" >>"$HOME/.zshrc"
+fi
+
 echo "Adding keybinding to toggle Guake via F10"
 "$DIR/../gnome-config/set-gnome-keybinding.py" "Toggle Guake" "guake --toggle" "F10"

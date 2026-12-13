@@ -92,21 +92,8 @@ cleanup_guake_recovery() {
 trap 'cleanup_guake_recovery "$?"' EXIT
 
 # Print mode and management subcommands have no conversation to bring back.
-TRACK_SESSION=true
-case "${1:-}" in
-agents|attach|auth|auto-mode|doctor|gateway|import|install|logs|mcp|plugin|plugins|purge|respawn|rm|setup-token|stop|kill|ultrareview|update|upgrade)
-    TRACK_SESSION=false
-    ;;
-esac
-for arg in "$@"; do
-    case "$arg" in
-    -p|--print|-h|--help|-v|--version|--bg|--background)
-        TRACK_SESSION=false
-        ;;
-    esac
-done
-if [[ -t 0 && -t 1 && -n "${GUAKE_TAB_UUID:-}" && "$RUN_INTERACTIVE_SHELL" == false &&
-    "$TRACK_SESSION" == true ]]; then
+if [[ -t 0 && -t 1 && -n "${GUAKE_TAB_UUID:-}" && "$RUN_INTERACTIVE_SHELL" == false ]] &&
+    "$RECOVERY_HELPER" trackable -- "$@"; then
     if ! RECOVERY_TOKEN="$("$RECOVERY_HELPER" --agent claude start "$$" "$GUAKE_TAB_UUID")"; then
         warn "Guake recovery is unavailable for this launch"
     fi
@@ -330,6 +317,7 @@ if [[ -n "$RECOVERY_TOKEN" ]]; then
         --ro-bind "$RECOVERY_HELPER" "$RECOVERY_HELPER"
         --ro-bind "$RECOVERY_PLUGIN" "$RECOVERY_PLUGIN"
         --setenv CLAUDE_GUAKE_LAUNCH_ID "$RECOVERY_TOKEN"
+        --setenv CLAUDE_GUAKE_RECOVERY_AGENT claude
         --setenv CLAUDE_GUAKE_RECOVERY_HELPER "$RECOVERY_HELPER"
     )
     SANDBOX_CMD=("$CLAUDE_BIN" --plugin-dir "$RECOVERY_PLUGIN" "$@")
