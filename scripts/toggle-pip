@@ -42,19 +42,15 @@ if [ "$pip" != 0x00 ]; then
   exit
 fi
 
-case "$main" in
-  "$USB_C") other="$HDMI" ;;
-  "$HDMI") other="$USB_C" ;;
-  *)
-    echo >&2 "toggle-pip: Unexpected input source $main"
-    exit 1
-    ;;
-esac
-
-set_value E8 "$other"
+# HDMI on the left and USB-C on the right. Choosing both before the split starts
+# means the screen only goes black once, unlike swapping the halves afterwards.
+set_value E8 "$USB_C"
+set_value 60 "$HDMI"
 # 0x24 is the 50/50 split (picture-by-picture), 0x00 is off
 set_value E9 0x24
-if [ "$main" != "$HDMI" ]; then
+# Choosing the main input moved the keyboard and mouse to the HDMI laptop. If
+# they were on the USB-C laptop, move them back.
+if [ "$main" != "$HDMI" ] && [ "$(own_input)" != "$HDMI" ]; then
   settle
-  swap
+  set_value E7 0xFF00
 fi
