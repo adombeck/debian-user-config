@@ -62,6 +62,22 @@ set_value() {
   output="$(monitor setvcp "$@" --noverify)" || { echo >&2 "$output"; return 1; }
 }
 
+# Set a value and wait until the monitor reports it. The monitor is busy for a
+# while after it changes the input or the layout, and ignores commands then.
+set_value_confirmed() {
+  local _
+  for ((_ = 0; _ < 50; _++)); do
+    set_value "$@" 2> /dev/null || true
+    sleep 0.1
+    if [ "$(get "$1" 2> /dev/null)" = "$(printf '0x%02x' "$2")" ]; then
+      return 0
+    fi
+    sleep 0.1
+  done
+  echo >&2 "The monitor didn't accept VCP $1 $2"
+  return 1
+}
+
 # Print the sysfs directory of the connector which the monitor is connected to
 own_connector() {
   local connector

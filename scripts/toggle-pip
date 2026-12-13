@@ -61,19 +61,19 @@ if [ "$pip" != 0x00 ]; then
   # Choose this laptop's input together with ending the split, which blanks the
   # screen only once. The keyboard and mouse are already here.
   if [ "$main" != "$(own_input)" ]; then
-    set_value 60 "$(own_input)"
+    set_value_confirmed 60 "$(own_input)"
   fi
-  set_value E9 0x00
+  set_value_confirmed E9 0x00
   exit
 fi
 
 # HDMI on the left and USB-C on the right. Choosing both before the split starts
 # means the screen only goes black once, unlike swapping the halves afterwards.
 usb_devices_before="$(usb_device_count)"
-set_value E8 "$USB_C"
-set_value 60 "$HDMI"
+set_value_confirmed E8 "$USB_C"
+set_value_confirmed 60 "$HDMI"
 # 0x24 is the 50/50 split (picture-by-picture), 0x00 is off
-set_value E9 0x24
+set_value_confirmed E9 0x24
 # Choosing the main input moved the keyboard and mouse to the HDMI laptop. If
 # they were on the USB-C laptop, move them back.
 if [ "$main" != "$HDMI" ] && [ "$(own_input)" != "$HDMI" ]; then
