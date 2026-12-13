@@ -137,6 +137,12 @@ export default class PipLayoutExtension extends Extension {
 
     async #update() {
         const {serial, dell, laptop} = await this.#getDisplays();
+        // Unplugged while in PIP mode: the windows are still maximized
+        if (!dell && this.#state.pip) {
+            this.#startup = false;
+            this.#leavePip();
+            return;
+        }
         // The monitor disappears for a moment while it switches modes
         if (!dell?.mode || !dell.logical)
             return;
@@ -171,11 +177,17 @@ export default class PipLayoutExtension extends Extension {
             this.#later(WINDOWS_MS, () => this.#maximizeTiled());
             this.#widenGuake();
         } else {
-            // The next snapshot replaces the list, so keep it
-            const {windows} = this.#state;
-            this.#later(WINDOWS_MS, () => this.#restoreTiled(windows));
-            this.#restoreGuake();
+            this.#leavePip();
         }
+    }
+
+    #leavePip() {
+        this.#state.pip = false;
+        this.#saveState();
+        // The next snapshot replaces the list, so keep it
+        const {windows} = this.#state;
+        this.#later(WINDOWS_MS, () => this.#restoreTiled(windows));
+        this.#restoreGuake();
     }
 
     // Disable all other displays
