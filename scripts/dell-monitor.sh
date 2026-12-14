@@ -64,15 +64,25 @@ set_value() {
 
 # Set a value and wait until the monitor reports it. The monitor is busy for a
 # while after it changes the input or the layout, and ignores commands then.
+#
+# Every DDC command goes through the GPU's I2C engine while the monitor retrains
+# its video link. Sending one every 0.2 s for the whole time flooded amdgpu with
+# warnings and ended in a frozen desktop. So check quickly once, because the
+# monitor often accepts the value right away, and then back off. Send the value
+# again only every few checks, and only read it in between.
 set_value_confirmed() {
-  local i
-  for ((i = 0; i < 50; i++)); do
-    set_value "$@" 2> /dev/null || true
-    sleep 0.1
-    if [ "$(get "$1" 2> /dev/null)" = "$(printf '0x%02x' "$2")" ]; then
+  local i delay want
+  want="$(printf '0x%02x' "$2")"
+  for ((i = 0; i < 16; i++)); do
+    if ((i % 4 == 0)); then
+      set_value "$@" 2> /dev/null || true
+    fi
+    # About 10 s in total
+    if ((i == 0)); then delay=0.1; else delay=0.5; fi
+    sleep "$delay"
+    if [ "$(get "$1" 2> /dev/null)" = "$want" ]; then
       return 0
     fi
-    sleep 0.1
   done
   echo >&2 "The monitor didn't accept VCP $1 $2"
   return 1
@@ -104,6 +114,11 @@ own_input() {
 # Exit with a notification if the monitor isn't connected. Also notify about
 # any later failure, because nobody sees the errors of a keyboard shortcut.
 require_monitor() {
+  # Two scripts talking to the monitor at once, e.g. from a double-pressed
+  # shortcut, would also hammer the I2C bus, and the second toggle would undo
+  # the first. The lock is released when the script exits.
+  exec 9> "/run/user/$(id -u)/dell-monitor.lock"
+  flock -n 9 || exit 0
   if ! own_input > /dev/null; then
     notify "Monitor not connected" "The Dell U2722DE isn't connected to this laptop."
     exit 1
