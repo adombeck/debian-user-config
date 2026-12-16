@@ -232,11 +232,13 @@ class VoiceMountTests(unittest.TestCase):
         (private / "host-model").write_text("older sandbox download")
         result = self.foundry_storage()
         self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stderr, "")
         shared = self.root / ".github-copilot-cli/cache/models"
         self.assertEqual((shared / "private-model").read_text(), "sandbox download")
         (shared / "host-model").write_text("host download")
         result = self.foundry_storage()
         self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stderr, "")
         self.assertEqual((shared / "host-model").read_text(), "host download")
         self.assertEqual((private / "private-model").read_text(), "sandbox download")
 
