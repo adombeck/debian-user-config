@@ -200,29 +200,48 @@ class VoiceMountTests(unittest.TestCase):
         self.assertEqual(environment[2], "tcp:localhost:4713")
 
     def foundry_storage(self):
+        bind = next(
+            line.strip().removesuffix(" \\")
+            for line in self.source.splitlines()
+            if line.startswith('    --bind "$FOUNDRY_DATA_HOME"')
+        )
         return self.run_section(
-            'FOUNDRY_DATA_HOME="$COPILOT_HOME/foundry-data"', "\nCACHE_OVERLAY_HOME=",
+            'FOUNDRY_DATA_HOME="$HOME/.github-copilot-cli"', "\nCACHE_OVERLAY_HOME=",
+            "\nset -- " + bind + '\nprintf "%s\\0" "$@"',
         )
 
-    def test_foundry_models_survive_reinitialization(self):
-        result = self.foundry_storage()
-        self.assertEqual(result.returncode, 0, result.stderr)
-        storage = self.root / ".copilot/foundry-data"
+    def test_foundry_reuses_host_models_even_with_custom_copilot_home(self):
+        storage = self.root / ".github-copilot-cli"
         model = storage / "cache/models/example"
         model.parent.mkdir(parents=True)
         model.write_text("downloaded model")
-        result = self.foundry_storage()
-        self.assertEqual(result.returncode, 0, result.stderr)
+        self.environment["COPILOT_HOME"] = str(self.root / "custom-copilot")
+        for _ in range(2):
+            result = self.foundry_storage()
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(result.stdout.split("\0")[:-1], [
+                "--bind", str(storage), str(storage),
+            ])
         self.assertEqual(model.read_text(), "downloaded model")
         self.assertEqual(storage.stat().st_mode & 0o777, 0o700)
 
-        self.assertIn(
-            '--bind "$FOUNDRY_DATA_HOME" "$HOME/.github-copilot-cli"', self.source,
-        )
+    def test_foundry_migrates_private_downloads_without_replacing_host_models(self):
+        private = self.root / ".copilot/foundry-data/cache/models"
+        private.mkdir(parents=True)
+        (private / "private-model").write_text("sandbox download")
+        (private / "host-model").write_text("older sandbox download")
+        result = self.foundry_storage()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        shared = self.root / ".github-copilot-cli/cache/models"
+        self.assertEqual((shared / "private-model").read_text(), "sandbox download")
+        (shared / "host-model").write_text("host download")
+        result = self.foundry_storage()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual((shared / "host-model").read_text(), "host download")
+        self.assertEqual((private / "private-model").read_text(), "sandbox download")
 
     def test_foundry_storage_rejects_symlink_or_file(self):
-        storage = self.root / ".copilot/foundry-data"
-        storage.parent.mkdir()
+        storage = self.root / ".github-copilot-cli"
         storage.symlink_to(self.root, target_is_directory=True)
         result = self.foundry_storage()
         self.assertNotEqual(result.returncode, 0)

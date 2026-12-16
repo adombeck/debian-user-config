@@ -47,7 +47,7 @@
 # Copilot runs with a private D-Bus session and GNOME Keyring. Only its
 # dedicated keyring data under COPILOT_HOME is persisted; the host session bus,
 # keyring, and credential-agent sockets are not exposed.
-# Foundry voice models also persist under COPILOT_HOME. Only the sound-server
+# Foundry voice models are shared with unsandboxed sessions. Only the sound-server
 # socket and optional PulseAudio cookie are forwarded for microphone access.
 #
 # A dedicated SSH agent socket, or the host's current SSH_AUTH_SOCK when no
@@ -396,8 +396,8 @@ done
 mkdir -p "$COPILOT_HOME"
 COPILOT_HOME="$(realpath "$COPILOT_HOME")"
 
-# Foundry ignores XDG_DATA_HOME for its app data and downloaded speech models.
-FOUNDRY_DATA_HOME="$COPILOT_HOME/foundry-data"
+# Foundry ignores XDG_DATA_HOME; use its host directory in both session types.
+FOUNDRY_DATA_HOME="$HOME/.github-copilot-cli"
 if [[ -L "$FOUNDRY_DATA_HOME" ]]; then
     echo "error: refusing to use symlinked Foundry storage: $FOUNDRY_DATA_HOME" >&2
     exit 1
@@ -407,6 +407,11 @@ elif [[ -e "$FOUNDRY_DATA_HOME" && ! -d "$FOUNDRY_DATA_HOME" ]]; then
 fi
 mkdir -p "$FOUNDRY_DATA_HOME"
 chmod 700 "$FOUNDRY_DATA_HOME"
+
+# Retain downloads from the former sandbox-only cache without replacing host files.
+if [[ -d "$COPILOT_HOME/foundry-data/cache" ]]; then
+    cp -an -- "$COPILOT_HOME/foundry-data/cache" "$FOUNDRY_DATA_HOME/"
+fi
 
 CACHE_OVERLAY_HOME="$COPILOT_HOME/cache-overlays"
 if [[ -L "$CACHE_OVERLAY_HOME" ]]; then
