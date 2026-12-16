@@ -157,6 +157,22 @@ class InitialBaselineTests(unittest.TestCase):
         self.assertIn("Ignoring stale shared initial-setup baseline", stderr.getvalue())
         self.assertFalse(self.shared_disk.exists())
 
+    def test_shared_baseline_pointing_at_live_disk_is_provisioned_privately(self):
+        subprocess.run(
+            ["qemu-img", "create", "-f", "qcow2", str(self.shared_disk), "16M"],
+            check=True,
+            stdout=subprocess.DEVNULL,
+        )
+        self.snapshots.side_effect = [set(), {"initial-setup"}]
+        with patch(
+            self.prefix + "base_active_disk_path",
+            return_value=str(self.shared_disk),
+        ), patch("sys.stderr", new_callable=io.StringIO) as stderr:
+            ensure_initial_baseline(self.args)
+        self.provision.assert_called_once_with(self.args)
+        self.assertIn("Ignoring stale shared initial-setup baseline", stderr.getvalue())
+        self.assertIn("mutable active disk", stderr.getvalue())
+
     def test_invalid_shared_disk_is_not_silently_replaced(self):
         self.shared_disk.write_text("not a qcow2 image")
         self.snapshots.side_effect = [set(), {"initial-setup"}]

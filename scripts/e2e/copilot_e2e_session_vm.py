@@ -144,7 +144,17 @@ def ensure_initial_baseline(args):
         if "initial-setup" in session_snapshot_names_or_error(args.base_vm_name):
             snapshot = shared_snapshot_xml(args.base_vm_name, "initial-setup")
             try:
-                snapshot_disk_path(snapshot, args.shared_data_dir)
+                backing_path, _ = snapshot_disk_path(snapshot, args.shared_data_dir)
+                if backing_path == base_active_disk_path(args.base_vm_name):
+                    # The shared snapshot's "frozen" disk is actually the base
+                    # VM's current writable disk (e.g. a snapshot taken without
+                    # the external-overlay semantics `snapshot_disk_path`
+                    # assumes). It is unsafe to clone from a disk that is still
+                    # being written to, but this is equivalent to a missing
+                    # baseline: rebuild one privately instead of failing.
+                    raise FileNotFoundError(
+                        "shared snapshot initial-setup points to the base VM's mutable active disk"
+                    )
             except FileNotFoundError as error:
                 print(f"Ignoring stale shared initial-setup baseline: {error}", file=sys.stderr)
             else:
