@@ -1652,7 +1652,7 @@ AUTHD_TEST_GO_BIND_ARGS=()
 AUTHD_TEST_GO_TOOLCHAIN_DIR=
 AUTHD_TEST_RUST_BIND_ARGS=()
 AUTHD_TEST_RUST_TOOLCHAIN_DIR=
-AUTHD_TEST_CARGO_CACHE_BIND_ARGS=()
+AUTHD_TEST_CARGO_BIND_ARGS=()
 AUTHD_TEST_PRIVATE_FIXTURE_BIND_ARGS=()
 AUTHD_TEST_PRIVATE_FIXTURE_FILES=()
 AUTHD_TEST_PRIVATE_FIXTURE_DIR=
@@ -1690,7 +1690,6 @@ if [[ -f "$MOUNT_DIR/go.mod" ]] &&
             --setenv AUTHD_TEST_USER_NAME "${CURRENT_USER_ENTRY%%:*}"
             --setenv AUTHD_TEST_USER_UID "$USER_ID"
             --setenv AUTHD_TEST_USER_GID "$GROUP_ID"
-            --setenv AUTHD_TEST_CARGO_HOME "$HOME/.cargo"
             --setenv AUTHD_TEST_RUSTUP_HOME "$HOME/.rustup"
         )
     fi
@@ -1704,15 +1703,6 @@ if [[ -f "$MOUNT_DIR/go.mod" ]] &&
             --ro-bind "$AUTHD_TEST_RUST_TOOLCHAIN_DIR" /opt/copilot-rust-toolchain
         )
         AUTHD_TEST_ENV_ARGS+=(--setenv AUTHD_TEST_RUST_TOOLCHAIN /opt/copilot-rust-toolchain)
-        AUTHD_TEST_CARGO_CACHE_BIND_ARGS=(
-            --dir /opt
-            --ro-bind "$CARGO_REGISTRY_CACHE_DIR" /opt/copilot-cargo-registry
-        )
-        if [[ -d "$CARGO_GIT_CACHE_DIR" ]]; then
-            AUTHD_TEST_CARGO_CACHE_BIND_ARGS+=(--ro-bind "$CARGO_GIT_CACHE_DIR" /opt/copilot-cargo-git)
-            AUTHD_TEST_ENV_ARGS+=(--setenv AUTHD_TEST_CARGO_GIT /opt/copilot-cargo-git)
-        fi
-        AUTHD_TEST_ENV_ARGS+=(--setenv AUTHD_TEST_CARGO_REGISTRY /opt/copilot-cargo-registry)
         SANDBOX_PATH="/opt/copilot-rust-toolchain/bin:$SANDBOX_PATH"
     fi
     AUTHD_TEST_CONFIG_BIND_ARGS+=(
@@ -1784,6 +1774,15 @@ if [[ -f "$MOUNT_DIR/go.mod" ]] &&
     fi
     if [[ "$AUTHD_TEST_EXTENDED_USERNS" == true ]]; then
         AUTHD_TEST_ENV_ARGS+=(--setenv AUTHD_TEST_NESTED_USERNS_MAP explicit)
+        if [[ -n "$AUTHD_TEST_GO_TOOLCHAIN_DIR" ]]; then
+            authd_test_cache_dir="$(validate_shared_cache_dir "$COPILOT_HOME/authd-test-cache")"
+            chmod 700 "$authd_test_cache_dir"
+            # Bind the whole Cargo home so concurrent sessions share Cargo's lock.
+            authd_test_cargo_dir="$(validate_shared_cache_dir "$authd_test_cache_dir/cargo")"
+            AUTHD_TEST_CARGO_BIND_ARGS=(
+                --bind "$authd_test_cargo_dir" /tmp/copilot-authd-test/cargo
+            )
+        fi
     else
         AUTHD_TEST_ENV_ARGS+=(--setenv AUTHD_TEST_NESTED_USERNS_MAP single)
     fi
@@ -2226,6 +2225,7 @@ if "${BWRAP_COMMAND[@]}" \
     --proc /proc \
     --tmpfs /tmp \
     --chmod 1777 /tmp \
+    "${AUTHD_TEST_CARGO_BIND_ARGS[@]}" \
     "${AUTHD_E2E_SESSION_VM_HELPER_BIND_ARGS[@]}" \
     "${X11_SOCKET_BIND_ARGS[@]}" \
     --dir /tmp/copilot-runtime \
@@ -2252,7 +2252,6 @@ if "${BWRAP_COMMAND[@]}" \
     "${EXTRA_BIND_ARGS[@]}" \
     "${AUTHD_TEST_GO_BIND_ARGS[@]}" \
     "${AUTHD_TEST_RUST_BIND_ARGS[@]}" \
-    "${AUTHD_TEST_CARGO_CACHE_BIND_ARGS[@]}" \
     --bind "$COPILOT_HOME" "$COPILOT_HOME" \
     --ro-bind-try "$HOME/.jira_credentials" "$HOME/.jira_credentials" \
     "${SHARED_CACHE_BIND_ARGS[@]}" \
@@ -2426,15 +2425,6 @@ if "${BWRAP_COMMAND[@]}" \
                 "$authd_test_root/gomodcache" \
                 "$authd_test_root/cargo"
             /usr/bin/chmod 755 "$authd_test_root" "$authd_test_bin_dir"
-            for cargo_cache in registry git; do
-                cargo_cache_source="${AUTHD_TEST_CARGO_REGISTRY:-}"
-                if [[ "$cargo_cache" == git ]]; then
-                    cargo_cache_source="${AUTHD_TEST_CARGO_GIT:-}"
-                fi
-                if [[ -n "$cargo_cache_source" && -d "$cargo_cache_source" ]]; then
-                    /usr/bin/ln -s "$cargo_cache_source" "$authd_test_root/cargo/$cargo_cache"
-                fi
-            done
             for authd_test_dir in home cache config data runtime gocache gomodcache cargo; do
                 /usr/bin/chown "$AUTHD_TEST_USER_UID:$AUTHD_TEST_USER_GID" "$authd_test_root/$authd_test_dir"
                 /usr/bin/chmod 700 "$authd_test_root/$authd_test_dir"
@@ -2472,8 +2462,8 @@ export XDG_DATA_HOME="$test_root/data"
 export XDG_RUNTIME_DIR="$test_root/runtime"
 export GOCACHE="$test_root/gocache"
 export GOMODCACHE="$test_root/gomodcache"
+# Use the sandbox cache rather than the host Cargo home.
 export CARGO_HOME="$test_root/cargo"
-export CARGO_NET_OFFLINE=true
 if [[ -n "${AUTHD_TEST_RUST_TOOLCHAIN:-}" ]]; then
     unset RUSTUP_HOME RUSTUP_TOOLCHAIN RUSTUP_AUTO_UPDATE RUSTUP_NO_UPDATE_CHECK
 else
