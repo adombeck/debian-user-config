@@ -47,6 +47,8 @@
 # Copilot runs with a private D-Bus session and GNOME Keyring. Only its
 # dedicated keyring data under COPILOT_HOME is persisted; the host session bus,
 # keyring, and credential-agent sockets are not exposed.
+# Foundry voice models also persist under COPILOT_HOME. Only the sound-server
+# socket and optional PulseAudio cookie are forwarded for microphone access.
 #
 # A dedicated SSH agent socket, or the host's current SSH_AUTH_SOCK when no
 # dedicated socket exists, may be forwarded. The public key named by git's
@@ -393,6 +395,18 @@ done
 # something to bind (bwrap --bind requires the source to exist).
 mkdir -p "$COPILOT_HOME"
 COPILOT_HOME="$(realpath "$COPILOT_HOME")"
+
+# Foundry ignores XDG_DATA_HOME for its app data and downloaded speech models.
+FOUNDRY_DATA_HOME="$COPILOT_HOME/foundry-data"
+if [[ -L "$FOUNDRY_DATA_HOME" ]]; then
+    echo "error: refusing to use symlinked Foundry storage: $FOUNDRY_DATA_HOME" >&2
+    exit 1
+elif [[ -e "$FOUNDRY_DATA_HOME" && ! -d "$FOUNDRY_DATA_HOME" ]]; then
+    echo "error: Foundry storage path is not a directory: $FOUNDRY_DATA_HOME" >&2
+    exit 1
+fi
+mkdir -p "$FOUNDRY_DATA_HOME"
+chmod 700 "$FOUNDRY_DATA_HOME"
 
 CACHE_OVERLAY_HOME="$COPILOT_HOME/cache-overlays"
 if [[ -L "$CACHE_OVERLAY_HOME" ]]; then
@@ -1514,6 +1528,41 @@ if [[ -n "${WAYLAND_DISPLAY:-}" ]]; then
     WAYLAND_SOCKET_BIND_ARGS=(--bind "$WAYLAND_SOCKET" "$WAYLAND_SOCKET_TARGET")
 fi
 
+# Forward PulseAudio (including PipeWire's PulseAudio server), not the host
+# runtime directory, session bus, or raw sound devices.
+AUDIO_BIND_ARGS=()
+PULSE_SERVER_IN_SANDBOX=
+PULSE_COOKIE_IN_SANDBOX=
+case "${PULSE_SERVER:-}" in
+"")
+    AUDIO_SOCKET="${XDG_RUNTIME_DIR:-/run/user/$USER_ID}/pulse/native"
+    ;;
+unix:/*)
+    AUDIO_SOCKET="${PULSE_SERVER#unix:}"
+    ;;
+/*)
+    AUDIO_SOCKET="$PULSE_SERVER"
+    ;;
+*)
+    AUDIO_SOCKET=
+    PULSE_SERVER_IN_SANDBOX="$PULSE_SERVER"
+    ;;
+esac
+if [[ -n "$AUDIO_SOCKET" && -S "$AUDIO_SOCKET" ]]; then
+    AUDIO_BIND_ARGS+=(--ro-bind "$AUDIO_SOCKET" /tmp/copilot-runtime/pulse/native)
+    PULSE_SERVER_IN_SANDBOX=unix:/tmp/copilot-runtime/pulse/native
+fi
+if [[ -n "$PULSE_SERVER_IN_SANDBOX" ]]; then
+    AUDIO_COOKIE="${PULSE_COOKIE:-${XDG_CONFIG_HOME:-$HOME/.config}/pulse/cookie}"
+    if [[ -z "${PULSE_COOKIE:-}" && ! -f "$AUDIO_COOKIE" ]]; then
+        AUDIO_COOKIE="$HOME/.pulse-cookie"
+    fi
+    if [[ -f "$AUDIO_COOKIE" && -r "$AUDIO_COOKIE" ]]; then
+        AUDIO_BIND_ARGS+=(--ro-bind "$AUDIO_COOKIE" /tmp/copilot-runtime/pulse-cookie)
+        PULSE_COOKIE_IN_SANDBOX=/tmp/copilot-runtime/pulse-cookie
+    fi
+fi
+
 # Expose the X11 socket directory for recorders and X11-based tools without
 # exposing the rest of the host's /tmp.
 X11_SOCKET_BIND_ARGS=(--dir /tmp/.X11-unix)
@@ -1822,6 +1871,12 @@ if [[ -n "${TERM:-}" ]]; then
 fi
 if [[ -n "${DISPLAY:-}" ]]; then
     SANDBOX_ENV_ARGS+=(--setenv DISPLAY "$DISPLAY")
+fi
+if [[ -n "$PULSE_SERVER_IN_SANDBOX" ]]; then
+    SANDBOX_ENV_ARGS+=(--setenv PULSE_SERVER "$PULSE_SERVER_IN_SANDBOX")
+fi
+if [[ -n "$PULSE_COOKIE_IN_SANDBOX" ]]; then
+    SANDBOX_ENV_ARGS+=(--setenv PULSE_COOKIE "$PULSE_COOKIE_IN_SANDBOX")
 fi
 if [[ -n "$WAYLAND_DISPLAY_IN_SANDBOX" ]]; then
     SANDBOX_ENV_ARGS+=(--setenv WAYLAND_DISPLAY "$WAYLAND_DISPLAY_IN_SANDBOX")
@@ -2184,6 +2239,7 @@ if "${BWRAP_COMMAND[@]}" \
     "${LIBVIRT_BIND_ARGS[@]}" \
     "${E2E_LIBVIRT_SOCKET_BIND_ARGS[@]}" \
     "${WAYLAND_SOCKET_BIND_ARGS[@]}" \
+    "${AUDIO_BIND_ARGS[@]}" \
     "${SSH_AGENT_BIND_ARGS[@]}" \
     "${SSH_KNOWN_HOSTS_BIND_ARGS[@]}" \
     \
@@ -2195,6 +2251,7 @@ if "${BWRAP_COMMAND[@]}" \
     --bind "$COPILOT_HOME" "$COPILOT_HOME" \
     --ro-bind-try "$HOME/.jira_credentials" "$HOME/.jira_credentials" \
     "${SHARED_CACHE_BIND_ARGS[@]}" \
+    --bind "$FOUNDRY_DATA_HOME" "$HOME/.github-copilot-cli" \
     "${AUTHD_TEST_PRIVATE_FIXTURE_BIND_ARGS[@]}" \
     "${E2E_SUDO_CLIENT_BIND_ARGS[@]}" \
     "${E2E_SSH_PUBLIC_KEY_PARENT_ARGS[@]}" \

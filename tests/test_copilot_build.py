@@ -3,6 +3,7 @@
 import os
 import re
 import shlex
+import socket
 import subprocess
 import tempfile
 import unittest
@@ -95,6 +96,142 @@ class BuildMountTests(unittest.TestCase):
     def test_optional_build_configuration_is_not_required(self):
         args = self.arguments("BUILD_CONFIG_BIND_ARGS", "\n# authd tests")
         self.assertEqual(args, [])
+
+
+class VoiceMountTests(unittest.TestCase):
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory(prefix="copilot voice ")
+        self.addCleanup(temporary.cleanup)
+        self.root = Path(temporary.name)
+        self.runtime = self.root / "runtime"
+        self.runtime.mkdir()
+        self.source = WRAPPER.read_text()
+        self.environment = {
+            "PATH": os.environ["PATH"],
+            "HOME": str(self.root),
+            "COPILOT_HOME": str(self.root / ".copilot"),
+            "XDG_RUNTIME_DIR": str(self.runtime),
+            "USER_ID": str(os.getuid()),
+        }
+
+    def run_section(self, start, end, extra="", **environment):
+        start = self.source.index(start)
+        end = self.source.index(end, start)
+        return subprocess.run(
+            ["/usr/bin/bash", "-euc", self.source[start:end] + extra],
+            env={**self.environment, **environment},
+            check=False,
+            capture_output=True,
+            text=True,
+            timeout=10,
+        )
+
+    def audio_arguments(self, **environment):
+        start = self.source.index(
+            'if [[ -n "$PULSE_SERVER_IN_SANDBOX"',
+            self.source.index("SANDBOX_ENV_ARGS=("),
+        )
+        end = self.source.index('if [[ -n "$WAYLAND_DISPLAY_IN_SANDBOX"', start)
+        result = self.run_section(
+            "AUDIO_BIND_ARGS=()", "# Expose the X11 socket",
+            "\nSANDBOX_ENV_ARGS=()\n" + self.source[start:end]
+            + '\nprintf "%s\\0" "${AUDIO_BIND_ARGS[@]}" -- "${SANDBOX_ENV_ARGS[@]}"',
+            **environment,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        args = result.stdout.split("\0")[:-1]
+        separator = args.index("--")
+        return args[:separator], args[separator + 1:]
+
+    def test_sound_server_and_cookie_are_forwarded_without_host_runtime(self):
+        path = self.runtime / "pulse/native"
+        path.parent.mkdir()
+        server = socket.socket(socket.AF_UNIX)
+        self.addCleanup(server.close)
+        server.bind(str(path))
+        (self.runtime / "bus").touch()
+        self.assertEqual(
+            self.audio_arguments(),
+            (
+                ["--ro-bind", str(path), "/tmp/copilot-runtime/pulse/native"],
+                ["--setenv", "PULSE_SERVER", "unix:/tmp/copilot-runtime/pulse/native"],
+            ),
+        )
+        config = self.root / "host-config"
+        cookie = config / "pulse/cookie"
+        cookie.parent.mkdir(parents=True)
+        cookie.touch()
+        for overrides in (
+            {"XDG_CONFIG_HOME": str(config)},
+            {"PULSE_SERVER": f"unix:{path}", "PULSE_COOKIE": str(cookie)},
+            {"PULSE_SERVER": str(path), "PULSE_COOKIE": str(cookie)},
+        ):
+            with self.subTest(overrides=overrides):
+                mounts, environment = self.audio_arguments(**overrides)
+                self.assertEqual(
+                    mounts,
+                    [
+                        "--ro-bind", str(path), "/tmp/copilot-runtime/pulse/native",
+                        "--ro-bind", str(cookie), "/tmp/copilot-runtime/pulse-cookie",
+                    ],
+                )
+                self.assertEqual(
+                    environment,
+                    [
+                        "--setenv", "PULSE_SERVER", "unix:/tmp/copilot-runtime/pulse/native",
+                        "--setenv", "PULSE_COOKIE", "/tmp/copilot-runtime/pulse-cookie",
+                    ],
+                )
+
+    def test_missing_sound_server_and_regular_file_do_not_prevent_launch(self):
+        self.assertEqual(self.audio_arguments(), ([], []))
+        path = self.runtime / "pulse/native"
+        path.parent.mkdir()
+        path.touch()
+        self.assertEqual(self.audio_arguments(), ([], []))
+
+    def test_network_sound_server_and_legacy_cookie_remain_usable(self):
+        cookie = self.root / ".pulse-cookie"
+        cookie.touch()
+        mounts, environment = self.audio_arguments(PULSE_SERVER="tcp:localhost:4713")
+        self.assertEqual(
+            mounts, ["--ro-bind", str(cookie), "/tmp/copilot-runtime/pulse-cookie"],
+        )
+        self.assertEqual(environment[2], "tcp:localhost:4713")
+
+    def foundry_storage(self):
+        return self.run_section(
+            'FOUNDRY_DATA_HOME="$COPILOT_HOME/foundry-data"', "\nCACHE_OVERLAY_HOME=",
+        )
+
+    def test_foundry_models_survive_reinitialization(self):
+        result = self.foundry_storage()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        storage = self.root / ".copilot/foundry-data"
+        model = storage / "cache/models/example"
+        model.parent.mkdir(parents=True)
+        model.write_text("downloaded model")
+        result = self.foundry_storage()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(model.read_text(), "downloaded model")
+        self.assertEqual(storage.stat().st_mode & 0o777, 0o700)
+
+        self.assertIn(
+            '--bind "$FOUNDRY_DATA_HOME" "$HOME/.github-copilot-cli"', self.source,
+        )
+
+    def test_foundry_storage_rejects_symlink_or_file(self):
+        storage = self.root / ".copilot/foundry-data"
+        storage.parent.mkdir()
+        storage.symlink_to(self.root, target_is_directory=True)
+        result = self.foundry_storage()
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("symlinked Foundry storage", result.stderr)
+        storage.unlink()
+        storage.touch()
+        result = self.foundry_storage()
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("not a directory", result.stderr)
 
 
 if __name__ == "__main__":
