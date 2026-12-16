@@ -32,9 +32,14 @@ AUTHD_E2E_TEST_LOG_URL_REGEX = re.compile(
     r'run-(?P=event_run_id)-\d+)/[^/?#]+/log\.html(?:#s\d+-s\d+)?')
 GITHUB_ISSUE_REGEX = re.compile(
     r'https://github\.com/[^/]+/[^/]+/issues/\d+/?(?:\?[^#]*)?')
+GITHUB_ADVISORY_URL_REGEX = re.compile(
+    r'https://github\.com/[A-Za-z0-9-]+/(?!\.{1,2}/)[A-Za-z0-9_.-]+/'
+    r'security/advisories/GHSA-[A-Za-z0-9]{4}(?:-[A-Za-z0-9]{4}){2}'
+    r'/?(?:[?#]\S*)?')
 JIRA_ISSUE_URL_REGEX = re.compile(r'https://[^/]*atlassian\.net/browse/[A-Z]+-\d+')
 JIRA_CLAIM_ISSUE_SCRIPT = Path("~/projects/authd-scripts/jira-claim-issue").expanduser()
 DEBUG_CI_E2E_TEST_SCRIPT = Path("~/projects/authd-scripts/debug-ci-e2e-test").expanduser()
+TRIAGE_ADVISORY_SCRIPT = Path("~/projects/authd-scripts/triage-security-advisory").expanduser()
 GITHUB_REVIEW_COMMENT_URL_REGEX = re.compile(
     r'https://github\.com/[^/]+/[^/]+/pull/\d+/?(?:\?[^#]*)?#'
     r'(discussion_r\d+|issuecomment-\d+|pullrequestreview-\d+)')
@@ -518,6 +523,21 @@ def main():
             clipboard_content,
             "Debugging CI job",
             "Failed to debug CI job",
+        )
+        return
+
+    if GITHUB_ADVISORY_URL_REGEX.fullmatch(clipboard_content):
+        failure_title = "Failed to triage GitHub security advisory"
+        try:
+            repo_dir = github_repository_dir(clipboard_content)
+        except ValueError as error:
+            notify(failure_title, str(error))
+            return
+        run_command_with_error_notification(
+            [str(TRIAGE_ADVISORY_SCRIPT), "--repo-dir", str(repo_dir), clipboard_content],
+            "Triaging GitHub security advisory",
+            clipboard_content,
+            failure_title,
         )
         return
 

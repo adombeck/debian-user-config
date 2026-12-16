@@ -223,6 +223,26 @@ class RepositoryRoutingTests(unittest.TestCase):
             "--terminal", "guake", "--intellij", url,
         ])
 
+    def test_advisory_url_launches_triage_in_matching_checkout(self):
+        self.active_project(self.checkout("authd", "git@github.com:canonical/authd.git"))
+        checkout = self.checkout("adsys-dev", "git@github.com:ubuntu/adsys.git")
+        url = "https://github.com/ubuntu/adsys/security/advisories/GHSA-aaaa-bbbb-cccc#details"
+        real_run = subprocess.run
+
+        def clipboard_or_git(command, **kwargs):
+            if command == ["wl-paste"]:
+                return subprocess.CompletedProcess(command, 0, url + "\n")
+            return real_run(command, **kwargs)
+
+        with (
+            patch.object(shortcut.subprocess, "run", side_effect=clipboard_or_git),
+            patch.object(shortcut, "run_command_with_error_notification") as run,
+        ):
+            shortcut.main()
+        self.assertEqual(run.call_args.args[0], [
+            str(shortcut.TRIAGE_ADVISORY_SCRIPT), "--repo-dir", str(checkout), url,
+        ])
+
     def test_tool_resolution_uses_configured_checkout_then_path(self):
         tool = self.home / "shared/bin/de-fix-issue"
         tool.parent.mkdir(parents=True)
